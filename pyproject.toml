@@ -58,7 +58,7 @@ ignore = [
     "D213",  # multi-line-summary-second-line (D212 is the choice)
     # PLC0415 (import-outside-top-level) is not adopted, because one import in
     # piper_runtime.runner provably cannot satisfy it. piper-tts ships
-    # piper.phonemize_espeak and is installed with --no-deps from
+    # piper_tts.phonemize_espeak and is installed with --no-deps from
     # requirements-piper.txt, so it is absent from the lint and test
     # environments; hoisting that import to module scope makes
     # `import piper_runtime.runner` raise, taking all 299 tests with it.
