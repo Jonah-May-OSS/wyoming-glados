@@ -45,6 +45,7 @@ graph to avoid constant host/device copies.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import logging
 import threading
@@ -444,21 +445,16 @@ def _espeak_phonemizer_class() -> Any:
     test environments, so importing it at module scope would break every
     import of this module.
     """
+    # importlib rather than ``from ... import``: ty resolves whichever of the
+    # two names the installed piper-tts ships and reports an ignore on the
+    # other as unused, which fails the ty job under either pin.
     try:
-        # CI's ty job installs requirements-piper.txt, so exactly one of these
-        # two imports resolves statically: piper_tts under piper-tts >= 1.9,
-        # piper.phonemize_espeak below it (1.9 builds the piper.* alias at
-        # runtime, which ty cannot see). The ignore on the other one is
-        # reported as unused, a warning that does not fail the job.
-        from piper_tts.phonemize_espeak import (  # ty: ignore[import-not-found]
-            EspeakPhonemizer,
-        )
+        module = importlib.import_module("piper_tts.phonemize_espeak")
     except ModuleNotFoundError as err:
         if err.name not in ("piper_tts", "piper_tts.phonemize_espeak"):
             raise
-        from piper.phonemize_espeak import (  # ty: ignore[import-not-found]
-            EspeakPhonemizer,
-        )
+        module = importlib.import_module("piper.phonemize_espeak")
+    EspeakPhonemizer = module.EspeakPhonemizer
     return EspeakPhonemizer
 
 
