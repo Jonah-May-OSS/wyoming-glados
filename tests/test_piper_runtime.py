@@ -226,6 +226,78 @@ class TestRunTtsStream:
         )
 
 
+class RejectingSession(FakeSession):
+    """Strict-mode TensorRT stand-in: raises for inputs over `limit` ids."""
+
+    def __init__(self, limit):
+        super().__init__()
+        self.limit = limit
+        self.fallback_enabled = False
+
+    def run(self, output_names, input_feed):
+        if (
+            not self.fallback_enabled
+            and int(input_feed["input_lengths"][0]) > self.limit
+        ):
+            raise RuntimeError("EP_FAIL: satisfyProfile")
+        return super().run(output_names, input_feed)
+
+    def enable_fallback(self):
+        self.fallback_enabled = True
+
+
+def _strict_runner(session, phonemes):
+    class OneSentence:
+        def phonemize(self, _voice, _text):
+            return [phonemes]
+
+    runner = _runner(session=session, phonemizer=OneSentence())
+    runner._strict_trt = True
+    return runner
+
+
+class TestFrameOverrunRecovery:
+    """A piece TensorRT rejects is split rather than dropping to CUDA."""
+
+    SENTENCE = list("hi, hi hi. hi hi hi")
+    # ID_MAP has no punctuation or space, so 12 mapped phonemes -> 27 ids.
+    IDS = 27
+
+    def test_rejected_piece_is_halved_and_trt_kept(self):
+        session = RejectingSession(limit=20)
+        runner = _strict_runner(session, self.SENTENCE)
+        chunks = list(runner.run_tts_stream("x"))
+        assert len(chunks) >= 2
+        assert not session.fallback_enabled
+        assert runner._strict_trt
+        # Rejected runs raise before recording, so feeds are the successes.
+        assert all(int(f["input_lengths"][0]) <= 20 for f in session.feeds)
+
+    def test_halving_recurses_until_pieces_fit(self):
+        session = RejectingSession(limit=10)
+        runner = _strict_runner(session, self.SENTENCE)
+        assert len(list(runner.run_tts_stream("x"))) >= 3
+        assert not session.fallback_enabled
+
+    def test_falls_back_to_cuda_when_splitting_cannot_help(self):
+        session = RejectingSession(limit=0)
+        runner = _strict_runner(session, self.SENTENCE)
+        chunks = list(runner.run_tts_stream("x"))
+        assert len(chunks) == 1
+        assert session.fallback_enabled
+        assert not runner._strict_trt
+        # The fallback run is the whole piece, not a fragment.
+        assert int(session.feeds[-1]["input_lengths"][0]) == self.IDS
+
+    def test_errors_propagate_when_not_strict(self):
+        session = RejectingSession(limit=0)
+        runner = _strict_runner(session, self.SENTENCE)
+        runner._strict_trt = False
+        with pytest.raises(RuntimeError, match="EP_FAIL"):
+            list(runner.run_tts_stream("x"))
+        assert not session.fallback_enabled
+
+
 class TestSplitPhonemes:
     def test_input_that_fits_is_unchanged(self):
         assert split_phonemes(list("hello"), 512) == [list("hello")]
