@@ -48,6 +48,7 @@ import hashlib
 import importlib
 import json
 import logging
+import re
 import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
@@ -404,6 +405,137 @@ def engine_cache_dir(models_dir: Path, model_path: Path) -> Path:
     engines it already had.
     """
     return models_dir / "trt_cache" / model_fingerprint(model_path)
+
+
+# A graph partitioned into one engine needs no unifying.
+_MIN_ENGINES_TO_UNIFY = 2
+_PROFILE_CACHE_FILE = re.compile(r"^(?P<graph>.+)_\d+_\d+_(?P<arch>sm\d+)\.profile$")
+
+
+def unify_profile_cache(cache_dir: Path) -> int:
+    """Make every cached engine's `.profile` hold the whole explicit profile.
+
+    Without this, the engine cache never hits and every start rebuilds both
+    engines from scratch. ONNX Runtime decides whether a cached engine still
+    fits the session by checking that the provider's `trt_profile_*` map has
+    the same NUMBER of entries as the `.profile` file saved beside the engine.
+    The provider map is one map for the whole session, covering the inputs of
+    every TensorRT subgraph. But each engine's file records only its own
+    subgraph's inputs. This graph is partitioned (see the `scales` note
+    above), so the counts never match: 8 in the map, against 2 for the encoder
+    and 6 for the decoder. The verbose log says "Numbers of dynamic shape
+    inputs are not the same", and then the engine is rebuilt.
+
+    Measured on an RTX 4070 Ti, those rebuilds took 30 s per start. The
+    builder memory they leave behind is also most of the process's host RAM:
+    2.7 GB resident, against 1.4 GB when the engines are deserialized.
+
+    The fix is to rewrite each file as the union of its siblings' entries.
+    The sizes then match, the per-input ranges are compared, and the engines
+    load from cache. Nothing is trusted that ONNX Runtime does not check
+    itself. If the bounds have since changed, the ranges differ and it
+    rebuilds, as before, and then writes fresh per-subgraph files that the
+    next start unifies again. Files are grouped by graph and GPU architecture,
+    so two GPUs sharing a cache are never merged.
+
+    Returns the number of files rewritten. Like the profile discovery, any
+    failure leaves the cache as it was, which costs only the rebuild.
+    """
+    try:
+        # Local: flatbuffers is an onnxruntime dependency, and the profile
+        # files are its FlexBuffers maps (input name -> [dim, min, max, opt]*).
+        from flatbuffers import flexbuffers
+
+        groups: dict[tuple[str, str], list[Path]] = {}
+        for path in sorted(cache_dir.glob("*.profile")):
+            match = _PROFILE_CACHE_FILE.match(path.name)
+            if match:
+                groups.setdefault((match["graph"], match["arch"]), []).append(path)
+
+        rewritten = 0
+        for paths in groups.values():
+            if len(paths) < _MIN_ENGINES_TO_UNIFY:
+                continue
+            maps = [flexbuffers.Loads(p.read_bytes()) for p in paths]
+            union: dict[str, Any] = {}
+            for entries in maps:
+                union.update(entries)
+            blob = bytes(flexbuffers.Dumps(union))
+            for path, entries in zip(paths, maps, strict=True):
+                if entries != union:
+                    tmp = path.with_suffix(".profile.tmp")
+                    tmp.write_bytes(blob)
+                    tmp.replace(path)
+                    rewritten += 1
+        if rewritten:
+            _LOGGER.info(
+                "Unified %d cached TensorRT profile file(s) so the engines "
+                "load from cache",
+                rewritten,
+            )
+        return rewritten
+    except Exception as exc:  # noqa: BLE001 - never block startup
+        _LOGGER.warning("Could not unify the TensorRT profile cache (%s)", exc)
+        return 0
+
+
+SAVED_PROFILES_FILE = "profiles.json"
+
+
+def _profile_bounds() -> dict[str, list[int]]:
+    return {"phonemes": list(PROFILE_PHONEMES), "frames": list(PROFILE_FRAMES)}
+
+
+def load_saved_profiles(cache_dir: Path) -> dict[str, str] | None:
+    """Return the shape profiles a previous start discovered, if still valid.
+
+    Safe to reuse without probing. The cache directory is keyed on the model's
+    content, so the internal tensor names cannot have changed, and the bounds
+    are stored with the profiles so that changing PROFILE_PHONEMES or
+    PROFILE_FRAMES invalidates them. If ONNX Runtime still rejects them (a
+    different version partitioning the graph differently, say), `_load`
+    forgets them and rediscovers.
+    """
+    try:
+        data = json.loads((cache_dir / SAVED_PROFILES_FILE).read_text("utf-8"))
+        profiles = data["profiles"]
+        keys = {
+            "trt_profile_min_shapes",
+            "trt_profile_opt_shapes",
+            "trt_profile_max_shapes",
+        }
+        if (
+            data.get("bounds") == _profile_bounds()
+            and isinstance(profiles, dict)
+            and set(profiles) == keys
+            and all(isinstance(v, str) and v for v in profiles.values())
+        ):
+            return profiles
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return None
+
+
+def save_profiles(cache_dir: Path, profiles: Mapping[str, str]) -> None:
+    """Remember discovered shape profiles for the next start (best effort)."""
+    try:
+        path = cache_dir / SAVED_PROFILES_FILE
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(
+            json.dumps({"bounds": _profile_bounds(), "profiles": dict(profiles)}),
+            "utf-8",
+        )
+        tmp.replace(path)
+    except OSError as exc:
+        _LOGGER.warning("Could not save TensorRT shape profiles (%s)", exc)
+
+
+def forget_saved_profiles(cache_dir: Path) -> None:
+    """Drop saved shape profiles so the next load rediscovers them."""
+    try:
+        (cache_dir / SAVED_PROFILES_FILE).unlink(missing_ok=True)
+    except OSError as exc:
+        _LOGGER.warning("Could not remove saved TensorRT shape profiles (%s)", exc)
 
 
 def session_wants_scales(session: Any) -> bool:
@@ -796,18 +928,40 @@ class PiperTTSRunner:
         timing_dir = cache_dir.parent
         timing_dir.mkdir(parents=True, exist_ok=True)
 
-        profiles = self._trt_profiles(
-            ort, use_trt=use_trt, cache_dir=cache_dir, timing_dir=timing_dir
-        )
-        session = ort.InferenceSession(
-            str(self.model_path),
-            providers=build_providers(
-                cache_dir,
-                use_trt=use_trt,
-                timing_cache_dir=timing_dir,
-                profiles=profiles,
-            ),
-        )
+        def open_session(profiles: dict[str, str] | None) -> Any:
+            return ort.InferenceSession(
+                str(self.model_path),
+                providers=build_providers(
+                    cache_dir,
+                    use_trt=use_trt,
+                    timing_cache_dir=timing_dir,
+                    profiles=profiles,
+                ),
+            )
+
+        session = None
+        saved = load_saved_profiles(cache_dir) if use_trt else None
+        if saved is not None:
+            # The discovery probes are skipped, not just made cheaper: each
+            # probe passes a smaller profile map than the real session, so
+            # it rebuilds its engine and rewrites that engine's .profile, which
+            # undoes unify_profile_cache before the real session ever opens.
+            unify_profile_cache(cache_dir)
+            try:
+                session = open_session(saved)
+            except Exception as exc:  # noqa: BLE001 - rediscover instead
+                _LOGGER.warning(
+                    "Saved TensorRT shape profiles were rejected (%s); rediscovering",
+                    str(exc).splitlines()[0][:120],
+                )
+                forget_saved_profiles(cache_dir)
+        if session is None:
+            profiles = self._trt_profiles(
+                ort, use_trt=use_trt, cache_dir=cache_dir, timing_dir=timing_dir
+            )
+            session = open_session(profiles)
+            if profiles:
+                save_profiles(cache_dir, profiles)
         self.session = session
         _LOGGER.info("Piper voice loaded, providers: %s", session.get_providers())
         # By default ORT answers any TensorRT run failure by rebuilding the

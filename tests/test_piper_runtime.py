@@ -13,20 +13,25 @@ from piper_runtime.runner import (
     DEFAULT_NOISE_SCALE,
     DEFAULT_NOISE_W,
     PROFILE_PHONEMES,
+    SAVED_PROFILES_FILE,
     WARMUP_PHONEMES,
     PiperTTSRunner,
     build_providers,
     build_scales,
     engine_cache_dir,
     float_to_pcm16,
+    forget_saved_profiles,
+    load_saved_profiles,
     missing_profile_inputs,
     model_fingerprint,
     phonemes_to_ids,
     profile_for,
     resolve_speaker_id,
+    save_profiles,
     session_wants_scales,
     session_wants_sid,
     split_phonemes,
+    unify_profile_cache,
 )
 
 ID_MAP = {"^": [1], "_": [0], "$": [2], "h": [10], "i": [11], "ˈoʊ": [12]}
@@ -830,3 +835,177 @@ class TestShapeProfiles:
         # A partial profile measured SLOWER than none, so refusing to emit one
         # is the point.
         assert profile_for(["nope"], {"a": [1]}, 128, 512) == ""
+
+
+def _profile_blob(entries):
+    from flatbuffers import flexbuffers
+
+    return bytes(flexbuffers.Dumps(entries))
+
+
+def _read_profile(path):
+    from flatbuffers import flexbuffers
+
+    return flexbuffers.Loads(path.read_bytes())
+
+
+class TestUnifyProfileCache:
+    """Every cached .profile must list all of the provider's profile inputs.
+
+    ORT rebuilds an engine whose cached .profile names fewer inputs than the
+    provider's profile map, which is ~30 s and ~1.3 GB of host RAM per start.
+    """
+
+    ENCODER = {"input": [1, 1, 8, 512, 128], "input_lengths": [0, 1, 1, 1, 1]}
+    DECODER = {"/Range_output_0": [0, 8, 2048, 512]}
+
+    def _write(self, tmp_path, arch="sm89"):
+        enc = tmp_path / f"graph_123_0_0_{arch}.profile"
+        dec = tmp_path / f"graph_123_1_1_{arch}.profile"
+        enc.write_bytes(_profile_blob(self.ENCODER))
+        dec.write_bytes(_profile_blob(self.DECODER))
+        return enc, dec
+
+    def test_each_file_gets_the_union_and_it_is_idempotent(self, tmp_path):
+        enc, dec = self._write(tmp_path)
+        union = {**self.ENCODER, **self.DECODER}
+
+        assert unify_profile_cache(tmp_path) == 2
+        assert _read_profile(enc) == union
+        assert _read_profile(dec) == union
+        assert unify_profile_cache(tmp_path) == 0
+
+    def test_engines_for_different_gpus_are_not_mixed(self, tmp_path):
+        enc, dec = self._write(tmp_path, arch="sm89")
+        dec.rename(tmp_path / "graph_123_1_1_sm86.profile")
+
+        assert unify_profile_cache(tmp_path) == 0
+        assert _read_profile(enc) == self.ENCODER
+
+    def test_a_corrupt_file_never_blocks_startup(self, tmp_path):
+        enc, dec = self._write(tmp_path)
+        dec.write_bytes(b"\x00garbage")
+
+        assert unify_profile_cache(tmp_path) == 0
+        assert _read_profile(enc) == self.ENCODER
+
+    def test_empty_cache_is_fine(self, tmp_path):
+        assert unify_profile_cache(tmp_path) == 0
+
+
+PROFILES = {
+    "trt_profile_min_shapes": "input:1x8",
+    "trt_profile_opt_shapes": "input:1x128",
+    "trt_profile_max_shapes": "input:1x510",
+}
+
+
+class TestSavedProfiles:
+    def test_round_trip(self, tmp_path):
+        save_profiles(tmp_path, PROFILES)
+        assert load_saved_profiles(tmp_path) == PROFILES
+
+    def test_missing_file_means_discover(self, tmp_path):
+        assert load_saved_profiles(tmp_path) is None
+
+    def test_changed_bounds_invalidate_them(self, tmp_path, monkeypatch):
+        save_profiles(tmp_path, PROFILES)
+        monkeypatch.setattr("piper_runtime.runner.PROFILE_FRAMES", (8, 512, 4096))
+        assert load_saved_profiles(tmp_path) is None
+
+    def test_incomplete_or_corrupt_file_is_ignored(self, tmp_path):
+        save_profiles(tmp_path, {"trt_profile_min_shapes": "input:1x8"})
+        assert load_saved_profiles(tmp_path) is None
+        (tmp_path / SAVED_PROFILES_FILE).write_text("{not json", "utf-8")
+        assert load_saved_profiles(tmp_path) is None
+
+    def test_forget_removes_them(self, tmp_path):
+        save_profiles(tmp_path, PROFILES)
+        forget_saved_profiles(tmp_path)
+        forget_saved_profiles(tmp_path)  # already gone: no error
+        assert load_saved_profiles(tmp_path) is None
+
+
+class TestLoadWithSavedProfiles:
+    """_load skips the probes when a previous start saved its profiles.
+
+    Each probe rebuilds an engine and rewrites its .profile.
+    """
+
+    def _setup(self, tmp_path, monkeypatch, *, reject_saved=False):
+        import json
+        import sys
+        import types
+
+        model = tmp_path / "voice.onnx"
+        model.write_bytes(b"fake model")
+        (tmp_path / "voice.onnx.json").write_text(
+            json.dumps({"phoneme_id_map": ID_MAP}), "utf-8"
+        )
+        opened = []
+
+        def inference_session(_path, providers):
+            options = providers[0][1] if isinstance(providers[0], tuple) else {}
+            min_shapes = options.get("trt_profile_min_shapes")
+            opened.append(min_shapes)
+            if reject_saved and min_shapes == PROFILES["trt_profile_min_shapes"]:
+                raise RuntimeError("profile rejected\nmore detail")
+            return BakedSession()
+
+        monkeypatch.setitem(
+            sys.modules,
+            "onnxruntime",
+            types.SimpleNamespace(InferenceSession=inference_session),
+        )
+        probes = []
+        discovered = {**PROFILES, "trt_profile_min_shapes": "input:1x9"}
+
+        def fake_probe(_self, _ort, **_kwargs):
+            probes.append(1)
+            return discovered
+
+        monkeypatch.setattr(PiperTTSRunner, "_trt_profiles", fake_probe)
+        cache_dir = engine_cache_dir(tmp_path, model)
+        return cache_dir, opened, probes, discovered
+
+    def _load(self, tmp_path):
+        return PiperTTSRunner(tmp_path, voice_name="voice", phonemizer=FakePhonemizer())
+
+    def test_first_start_discovers_and_saves(self, tmp_path, monkeypatch):
+        cache_dir, opened, probes, discovered = self._setup(tmp_path, monkeypatch)
+
+        self._load(tmp_path)
+
+        assert probes == [1]
+        assert opened == [discovered["trt_profile_min_shapes"]]
+        assert load_saved_profiles(cache_dir) == discovered
+
+    def test_later_starts_skip_the_probes(self, tmp_path, monkeypatch):
+        cache_dir, opened, probes, _ = self._setup(tmp_path, monkeypatch)
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        save_profiles(cache_dir, PROFILES)
+
+        self._load(tmp_path)
+
+        assert probes == []
+        assert opened == [PROFILES["trt_profile_min_shapes"]]
+
+    def test_rejected_saved_profiles_are_rediscovered(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        cache_dir, opened, probes, discovered = self._setup(
+            tmp_path, monkeypatch, reject_saved=True
+        )
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        save_profiles(cache_dir, PROFILES)
+
+        with caplog.at_level(logging.WARNING, logger="piper_runtime.runner"):
+            self._load(tmp_path)
+
+        assert "rediscovering" in caplog.text
+        assert probes == [1]
+        assert opened == [
+            PROFILES["trt_profile_min_shapes"],
+            discovered["trt_profile_min_shapes"],
+        ]
+        assert load_saved_profiles(cache_dir) == discovered
