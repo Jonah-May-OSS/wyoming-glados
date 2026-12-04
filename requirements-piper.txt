@@ -1,8 +1,9 @@
 # Install with --no-deps, ALWAYS:
 #     pip install --no-deps -r requirements-piper.txt
 #
-# piper-tts supplies piper.phonemize_espeak, the espeak-ng binding that turns
-# text into phonemes. That is the only part of it this project uses.
+# piper-tts supplies piper_tts.phonemize_espeak (piper.* before 1.9), the
+# espeak-ng binding that turns text into phonemes. That is the only part of
+# it this project uses.
 #
 # It declares a dependency on `onnxruntime` - the CPU-only build. Installing
 # that alongside onnxruntime-gpu is not additive: both packages own the

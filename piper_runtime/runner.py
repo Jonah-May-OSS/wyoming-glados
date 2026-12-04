@@ -45,6 +45,7 @@ graph to avoid constant host/device copies.
 from __future__ import annotations
 
 import hashlib
+import importlib
 import json
 import logging
 import threading
@@ -432,6 +433,31 @@ def _checked_speaker_id(
     return speaker_id
 
 
+def _espeak_phonemizer_class() -> Any:
+    """Return piper-tts's EspeakPhonemizer class.
+
+    piper-tts 1.9 renamed its package from ``piper`` to ``piper_tts``. The old
+    name still imports, but warns, and goes away in piper 2.0. Prefer the new
+    name and fall back to the old one, so either pin works.
+
+    The import is local, and it cannot be otherwise: piper-tts is installed
+    with --no-deps from requirements-piper.txt and is absent from the lint and
+    test environments, so importing it at module scope would break every
+    import of this module.
+    """
+    # importlib rather than ``from ... import``: ty resolves whichever of the
+    # two names the installed piper-tts ships and reports an ignore on the
+    # other as unused, which fails the ty job under either pin.
+    try:
+        module = importlib.import_module("piper_tts.phonemize_espeak")
+    except ModuleNotFoundError as err:
+        if err.name not in ("piper_tts", "piper_tts.phonemize_espeak"):
+            raise
+        module = importlib.import_module("piper.phonemize_espeak")
+    EspeakPhonemizer = module.EspeakPhonemizer
+    return EspeakPhonemizer
+
+
 class PiperTTSRunner:
     """Synthesize GLaDOS speech from a Piper VITS ONNX model.
 
@@ -722,13 +748,7 @@ class PiperTTSRunner:
         _LOGGER.info("Piper voice loaded, providers: %s", session.get_providers())
 
         if self._phonemizer is None:
-            # Local, and it cannot be otherwise: piper-tts is installed
-            # with --no-deps from requirements-piper.txt and is absent
-            # from the lint and test environments, so importing this at
-            # module scope would break every import of this module.
-            from piper.phonemize_espeak import EspeakPhonemizer
-
-            self._phonemizer = EspeakPhonemizer()
+            self._phonemizer = _espeak_phonemizer_class()()
 
     def phonemize(self, text: str) -> list[list[str]]:
         """Split text into sentences of phonemes.
