@@ -910,7 +910,7 @@ class TestSavedProfiles:
 
     def test_changed_bounds_invalidate_them(self, tmp_path, monkeypatch):
         save_profiles(tmp_path, PROFILES)
-        monkeypatch.setattr("piper_runtime.runner.PROFILE_FRAMES", (8, 512, 4096))
+        monkeypatch.setattr("piper_runtime.runner.PROFILE_FRAMES", (8, 256, 1024))
         assert load_saved_profiles(tmp_path) is None
 
     def test_incomplete_or_corrupt_file_is_ignored(self, tmp_path):
