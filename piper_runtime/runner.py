@@ -445,15 +445,20 @@ def _espeak_phonemizer_class() -> Any:
     import of this module.
     """
     try:
-        # Unresolved while requirements-piper.txt pins piper-tts < 1.9, which
-        # CI's ty job installs; drop the ignore once the pin reaches 1.9.
+        # CI's ty job installs requirements-piper.txt, so exactly one of these
+        # two imports resolves statically: piper_tts under piper-tts >= 1.9,
+        # piper.phonemize_espeak below it (1.9 builds the piper.* alias at
+        # runtime, which ty cannot see). The ignore on the other one is
+        # reported as unused, a warning that does not fail the job.
         from piper_tts.phonemize_espeak import (  # ty: ignore[import-not-found]
             EspeakPhonemizer,
         )
     except ModuleNotFoundError as err:
         if err.name not in ("piper_tts", "piper_tts.phonemize_espeak"):
             raise
-        from piper.phonemize_espeak import EspeakPhonemizer
+        from piper.phonemize_espeak import (  # ty: ignore[import-not-found]
+            EspeakPhonemizer,
+        )
     return EspeakPhonemizer
 
 
