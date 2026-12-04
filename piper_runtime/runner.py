@@ -960,7 +960,7 @@ class PiperTTSRunner:
                 exc_info=True,
             )
             self._strict_trt = False
-            self.session.enable_fallback()  # type: ignore[attr-defined]
+            self.session.enable_fallback()  # ty: ignore[missing-attribute]
             return [self.synthesize_ids(self.to_ids(phonemes), alpha)]
 
     def _synthesize_halving(
