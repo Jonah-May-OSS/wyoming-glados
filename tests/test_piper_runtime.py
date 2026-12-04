@@ -26,6 +26,7 @@ from piper_runtime.runner import (
     resolve_speaker_id,
     session_wants_scales,
     session_wants_sid,
+    split_phonemes,
 )
 
 ID_MAP = {"^": [1], "_": [0], "$": [2], "h": [10], "i": [11], "ˈoʊ": [12]}
@@ -208,6 +209,138 @@ class TestRunTtsStream:
         phonemizer = FakePhonemizer()
         list(_runner(phonemizer=phonemizer).run_tts_stream("hi."))
         assert phonemizer.voice == "en-us"
+
+    def test_over_long_sentence_is_split_within_the_profile(self):
+        """A sentence past the TRT profile is cut, so no run leaves the engine."""
+
+        class LongPhonemizer:
+            def phonemize(self, _voice, _text):
+                return [(["h", "i", " "] * 400)[:-1]]
+
+        session = FakeSession()
+        runner = _runner(session=session, phonemizer=LongPhonemizer())
+        chunks = list(runner.run_tts_stream("anything"))
+        assert len(chunks) == len(session.feeds) > 1
+        assert all(
+            int(f["input_lengths"][0]) <= PROFILE_PHONEMES[2] for f in session.feeds
+        )
+
+
+class RejectingSession(FakeSession):
+    """Strict-mode TensorRT stand-in: raises for inputs over `limit` ids."""
+
+    def __init__(self, limit):
+        super().__init__()
+        self.limit = limit
+        self.fallback_enabled = False
+
+    def run(self, output_names, input_feed):
+        if (
+            not self.fallback_enabled
+            and int(input_feed["input_lengths"][0]) > self.limit
+        ):
+            raise RuntimeError("EP_FAIL: satisfyProfile")
+        return super().run(output_names, input_feed)
+
+    def enable_fallback(self):
+        self.fallback_enabled = True
+
+
+def _strict_runner(session, phonemes):
+    class OneSentence:
+        def phonemize(self, _voice, _text):
+            return [phonemes]
+
+    runner = _runner(session=session, phonemizer=OneSentence())
+    runner._strict_trt = True
+    return runner
+
+
+class TestFrameOverrunRecovery:
+    """A piece TensorRT rejects is split rather than dropping to CUDA."""
+
+    SENTENCE = list("hi, hi hi. hi hi hi")
+    # ID_MAP has no punctuation or space, so 12 mapped phonemes -> 27 ids.
+    IDS = 27
+
+    def test_rejected_piece_is_halved_and_trt_kept(self):
+        session = RejectingSession(limit=20)
+        runner = _strict_runner(session, self.SENTENCE)
+        chunks = list(runner.run_tts_stream("x"))
+        assert len(chunks) >= 2
+        assert not session.fallback_enabled
+        assert runner._strict_trt
+        # Rejected runs raise before recording, so feeds are the successes.
+        assert all(int(f["input_lengths"][0]) <= 20 for f in session.feeds)
+
+    def test_halving_recurses_until_pieces_fit(self):
+        session = RejectingSession(limit=10)
+        runner = _strict_runner(session, self.SENTENCE)
+        assert len(list(runner.run_tts_stream("x"))) >= 3
+        assert not session.fallback_enabled
+
+    def test_falls_back_to_cuda_when_splitting_cannot_help(self):
+        session = RejectingSession(limit=0)
+        runner = _strict_runner(session, self.SENTENCE)
+        chunks = list(runner.run_tts_stream("x"))
+        assert len(chunks) == 1
+        assert session.fallback_enabled
+        assert not runner._strict_trt
+        # The fallback run is the whole piece, not a fragment.
+        assert int(session.feeds[-1]["input_lengths"][0]) == self.IDS
+
+    def test_errors_propagate_when_not_strict(self):
+        session = RejectingSession(limit=0)
+        runner = _strict_runner(session, self.SENTENCE)
+        runner._strict_trt = False
+        with pytest.raises(RuntimeError, match="EP_FAIL"):
+            list(runner.run_tts_stream("x"))
+        assert not session.fallback_enabled
+
+
+class TestSplitPhonemes:
+    def test_input_that_fits_is_unchanged(self):
+        assert split_phonemes(list("hello"), 512) == [list("hello")]
+
+    def test_empty_input_gives_no_pieces(self):
+        assert split_phonemes([], 512) == []
+
+    def test_every_piece_fits_the_id_budget(self):
+        rng = np.random.default_rng(0)
+        alphabet = list("abcdefgh ,.")
+        phonemes = [alphabet[i] for i in rng.integers(0, len(alphabet), 2000)]
+        for max_ids in (11, 64, 512):
+            for piece in split_phonemes(phonemes, max_ids):
+                assert 2 * len(piece) + 3 <= max_ids
+
+    def test_order_is_preserved_apart_from_dropped_leading_spaces(self):
+        phonemes = list("ab cd, ef gh. ij kl mn op") * 20
+        pieces = split_phonemes(phonemes, 41)
+        joined = [p for piece in pieces for p in piece]
+        assert [p for p in joined if p != " "] == [p for p in phonemes if p != " "]
+
+    def test_no_piece_starts_with_a_space(self):
+        pieces = split_phonemes(list("ab cd ef gh ij kl mn op qr st"), 15)
+        assert len(pieces) > 1
+        assert all(piece[0] != " " for piece in pieces)
+
+    def test_clause_break_is_preferred_over_a_word_break(self):
+        # Limit 6: a space sits at the limit, a comma a little earlier.
+        pieces = split_phonemes(list("abcd, fg hijk"), 15)
+        assert pieces[0] == list("abcd,")
+
+    def test_falls_back_to_a_word_break(self):
+        pieces = split_phonemes(list("abc defgh"), 15)
+        assert pieces[0] == list("abc ")
+        assert pieces[1] == list("defgh")
+
+    def test_hard_cut_when_there_is_no_break(self):
+        pieces = split_phonemes(list("abcdefghij"), 11)
+        assert pieces == [list("abcd"), list("efgh"), list("ij")]
+
+    def test_budget_too_small_for_one_phoneme_raises(self):
+        with pytest.raises(ValueError):
+            split_phonemes(list("ab"), 4)
 
 
 class TestConstruction:

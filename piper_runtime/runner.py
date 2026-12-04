@@ -133,7 +133,14 @@ class Session(Protocol):
 # widening that profile by brute force. Declaring the range up front does it in
 # one build.
 PROFILE_PHONEMES = (8, 128, 512)  # min, opt, max
-PROFILE_FRAMES = (8, 512, 4096)  # decoder frames: 4096 ~= 47s of audio
+# Decoder frames (hop 256 at 22050 Hz): 2048 ~= 23.8s of audio. TensorRT sizes
+# its activation memory to the max, so this cap is the main VRAM lever: 4096
+# held ~1630 MiB, 2048 holds ~1165 MiB with identical latency. A 512-id piece
+# at the pinned length_scale 1.15 decodes to ~1250 frames, so the cap is only
+# crossed at alpha >~1.65; _synthesize_piece splits such pieces and retries.
+PROFILE_FRAMES = (8, 512, 2048)
+# How many times _synthesize_piece may halve a piece TensorRT rejects.
+_MAX_RESPLIT_DEPTH = 2
 # Each round discovers one subgraph's inputs; the graph has two TRT
 # subgraphs today, so this is headroom rather than a tuning knob.
 _PROFILE_DISCOVERY_ROUNDS = 6
@@ -298,6 +305,63 @@ def phonemes_to_ids(
         ids.extend(id_map[PAD])
     ids.extend(id_map[EOS])
     return ids
+
+
+# Phonemes after which a cut sounds like a natural pause, best first.
+_CLAUSE_BREAKS = frozenset(",;:.!?")
+_WORD_BREAK = " "
+
+
+def split_phonemes(phonemes: Sequence[str], max_ids: int) -> list[list[str]]:
+    """Split one sentence's phonemes into pieces that each fit the engine.
+
+    `phonemes_to_ids` turns n phonemes into at most 2n + 3 ids, and the
+    TensorRT engine accepts at most PROFILE_PHONEMES[2]. A longer input does
+    not just fail the one request: ONNX Runtime answers a TensorRT run error by
+    dropping TensorRT for the rest of the process, and every later sentence then
+    runs on the CUDA provider - measured 10x slower (88-95 ms against 9-14 ms)
+    and holding more VRAM. Sentences are split upstream, but a run-on with no
+    terminal punctuation still reaches this length.
+
+    Each cut lands at the latest clause break (comma and friends) in the back
+    half of the window, else the latest word break there, else at the limit, so
+    the seam falls where a speaker would pause anyway. Pieces after the first
+    lose their leading spaces.
+
+    Args:
+        phonemes: One sentence of phonemes, as `phonemize` returns them.
+        max_ids: Most ids a piece may map to.
+
+    Returns:
+        The pieces in order; one piece (a copy) when the sentence already fits.
+
+    Raises:
+        ValueError: If max_ids leaves no room for a phoneme.
+    """
+    limit = (max_ids - 3) // 2
+    if limit < 1:
+        raise ValueError(f"max_ids {max_ids} leaves no room for a phoneme")
+    rest = list(phonemes)
+    pieces: list[list[str]] = []
+    while len(rest) > limit:
+        cut = _best_cut(rest, limit)
+        pieces.append(rest[:cut])
+        rest = rest[cut:]
+        while rest and rest[0] == _WORD_BREAK:
+            rest.pop(0)
+    if rest:
+        pieces.append(rest)
+    return pieces
+
+
+def _best_cut(phonemes: list[str], limit: int) -> int:
+    """Index to cut at: after a clause break, else a word break, else limit."""
+    floor = limit // 2
+    for breaks in (_CLAUSE_BREAKS, frozenset(_WORD_BREAK)):
+        for i in range(limit, floor, -1):
+            if phonemes[i - 1] in breaks:
+                return i
+    return limit
 
 
 def build_scales(
@@ -746,6 +810,18 @@ class PiperTTSRunner:
         )
         self.session = session
         _LOGGER.info("Piper voice loaded, providers: %s", session.get_providers())
+        # By default ORT answers any TensorRT run failure by rebuilding the
+        # session on the CUDA provider - permanently, and about 6x slower
+        # (measured 14 -> 85 ms for a 510-id sentence). One utterance whose
+        # decoder length overruns PROFILE_FRAMES would cost every later
+        # request that. Strict mode makes the run raise instead, with the
+        # TensorRT session left intact; _synthesize_piece splits and retries.
+        self._strict_trt = (
+            "TensorrtExecutionProvider" in session.get_providers()
+            and hasattr(session, "disable_fallback")
+        )
+        if self._strict_trt:
+            session.disable_fallback()
 
         if self._phonemizer is None:
             self._phonemizer = _espeak_phonemizer_class()()
@@ -877,8 +953,51 @@ class PiperTTSRunner:
         if not text.strip():
             return
         for phonemes in self.phonemize(text):
-            if not phonemes:
-                continue
-            pcm = self.synthesize_ids(self.to_ids(phonemes), alpha)
-            if pcm:
-                yield pcm
+            for piece in split_phonemes(phonemes, PROFILE_PHONEMES[2]):
+                for pcm in self._synthesize_piece(piece, alpha):
+                    if pcm:
+                        yield pcm
+
+    def _synthesize_piece(self, phonemes: list[str], alpha: float) -> list[bytes]:
+        """Synthesize one piece, splitting it if TensorRT rejects its shape.
+
+        The phoneme cap is enforced before the run, but the decoder's frame
+        count depends on predicted durations and alpha, so it is only known
+        inside the model. A piece that overruns PROFILE_FRAMES raises under
+        strict mode (see load); halving it at a clause or word break brings
+        each half back inside the profile. If that still fails, re-enable ORT's
+        own CUDA fallback and retry once: slower for the rest of the process,
+        but the audio is delivered, which is what happened before strict mode.
+        """
+        if not getattr(self, "_strict_trt", False):
+            return [self.synthesize_ids(self.to_ids(phonemes), alpha)]
+        try:
+            return self._synthesize_halving(phonemes, alpha, 0)
+        except Exception:
+            _LOGGER.warning(
+                "TensorRT cannot run a %d-phoneme piece; falling back to CUDA",
+                len(phonemes),
+                exc_info=True,
+            )
+            self._strict_trt = False
+            self.session.enable_fallback()  # ty: ignore[missing-attribute]
+            return [self.synthesize_ids(self.to_ids(phonemes), alpha)]
+
+    def _synthesize_halving(
+        self, phonemes: list[str], alpha: float, depth: int
+    ) -> list[bytes]:
+        """Run phonemes, halving on failure up to _MAX_RESPLIT_DEPTH times."""
+        try:
+            return [self.synthesize_ids(self.to_ids(phonemes), alpha)]
+        except Exception:
+            if depth >= _MAX_RESPLIT_DEPTH or len(phonemes) <= 1:
+                raise
+            _LOGGER.warning(
+                "TensorRT rejected a %d-phoneme piece; splitting it", len(phonemes)
+            )
+            # split_phonemes budgets (max_ids - 3) // 2 phonemes per piece.
+            half = 2 * ((len(phonemes) + 1) // 2) + 3
+            out: list[bytes] = []
+            for part in split_phonemes(phonemes, half):
+                out.extend(self._synthesize_halving(part, alpha, depth + 1))
+            return out
