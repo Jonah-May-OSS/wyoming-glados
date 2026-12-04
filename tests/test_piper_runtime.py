@@ -26,6 +26,7 @@ from piper_runtime.runner import (
     resolve_speaker_id,
     session_wants_scales,
     session_wants_sid,
+    split_phonemes,
 )
 
 ID_MAP = {"^": [1], "_": [0], "$": [2], "h": [10], "i": [11], "ˈoʊ": [12]}
@@ -208,6 +209,66 @@ class TestRunTtsStream:
         phonemizer = FakePhonemizer()
         list(_runner(phonemizer=phonemizer).run_tts_stream("hi."))
         assert phonemizer.voice == "en-us"
+
+    def test_over_long_sentence_is_split_within_the_profile(self):
+        """A sentence past the TRT profile is cut, so no run leaves the engine."""
+
+        class LongPhonemizer:
+            def phonemize(self, _voice, _text):
+                return [(["h", "i", " "] * 400)[:-1]]
+
+        session = FakeSession()
+        runner = _runner(session=session, phonemizer=LongPhonemizer())
+        chunks = list(runner.run_tts_stream("anything"))
+        assert len(chunks) == len(session.feeds) > 1
+        assert all(
+            int(f["input_lengths"][0]) <= PROFILE_PHONEMES[2] for f in session.feeds
+        )
+
+
+class TestSplitPhonemes:
+    def test_input_that_fits_is_unchanged(self):
+        assert split_phonemes(list("hello"), 512) == [list("hello")]
+
+    def test_empty_input_gives_no_pieces(self):
+        assert split_phonemes([], 512) == []
+
+    def test_every_piece_fits_the_id_budget(self):
+        rng = np.random.default_rng(0)
+        alphabet = list("abcdefgh ,.")
+        phonemes = [alphabet[i] for i in rng.integers(0, len(alphabet), 2000)]
+        for max_ids in (11, 64, 512):
+            for piece in split_phonemes(phonemes, max_ids):
+                assert 2 * len(piece) + 3 <= max_ids
+
+    def test_order_is_preserved_apart_from_dropped_leading_spaces(self):
+        phonemes = list("ab cd, ef gh. ij kl mn op") * 20
+        pieces = split_phonemes(phonemes, 41)
+        joined = [p for piece in pieces for p in piece]
+        assert [p for p in joined if p != " "] == [p for p in phonemes if p != " "]
+
+    def test_no_piece_starts_with_a_space(self):
+        pieces = split_phonemes(list("ab cd ef gh ij kl mn op qr st"), 15)
+        assert len(pieces) > 1
+        assert all(piece[0] != " " for piece in pieces)
+
+    def test_clause_break_is_preferred_over_a_word_break(self):
+        # Limit 6: a space sits at the limit, a comma a little earlier.
+        pieces = split_phonemes(list("abcd, fg hijk"), 15)
+        assert pieces[0] == list("abcd,")
+
+    def test_falls_back_to_a_word_break(self):
+        pieces = split_phonemes(list("abc defgh"), 15)
+        assert pieces[0] == list("abc ")
+        assert pieces[1] == list("defgh")
+
+    def test_hard_cut_when_there_is_no_break(self):
+        pieces = split_phonemes(list("abcdefghij"), 11)
+        assert pieces == [list("abcd"), list("efgh"), list("ij")]
+
+    def test_budget_too_small_for_one_phoneme_raises(self):
+        with pytest.raises(ValueError):
+            split_phonemes(list("ab"), 4)
 
 
 class TestConstruction:

@@ -299,6 +299,63 @@ def phonemes_to_ids(
     return ids
 
 
+# Phonemes after which a cut sounds like a natural pause, best first.
+_CLAUSE_BREAKS = frozenset(",;:.!?")
+_WORD_BREAK = " "
+
+
+def split_phonemes(phonemes: Sequence[str], max_ids: int) -> list[list[str]]:
+    """Split one sentence's phonemes into pieces that each fit the engine.
+
+    `phonemes_to_ids` turns n phonemes into at most 2n + 3 ids, and the
+    TensorRT engine accepts at most PROFILE_PHONEMES[2]. A longer input does
+    not just fail the one request: ONNX Runtime answers a TensorRT run error by
+    dropping TensorRT for the rest of the process, and every later sentence then
+    runs on the CUDA provider - measured 10x slower (88-95 ms against 9-14 ms)
+    and holding more VRAM. Sentences are split upstream, but a run-on with no
+    terminal punctuation still reaches this length.
+
+    Each cut lands at the latest clause break (comma and friends) in the back
+    half of the window, else the latest word break there, else at the limit, so
+    the seam falls where a speaker would pause anyway. Pieces after the first
+    lose their leading spaces.
+
+    Args:
+        phonemes: One sentence of phonemes, as `phonemize` returns them.
+        max_ids: Most ids a piece may map to.
+
+    Returns:
+        The pieces in order; one piece (a copy) when the sentence already fits.
+
+    Raises:
+        ValueError: If max_ids leaves no room for a phoneme.
+    """
+    limit = (max_ids - 3) // 2
+    if limit < 1:
+        raise ValueError(f"max_ids {max_ids} leaves no room for a phoneme")
+    rest = list(phonemes)
+    pieces: list[list[str]] = []
+    while len(rest) > limit:
+        cut = _best_cut(rest, limit)
+        pieces.append(rest[:cut])
+        rest = rest[cut:]
+        while rest and rest[0] == _WORD_BREAK:
+            rest.pop(0)
+    if rest:
+        pieces.append(rest)
+    return pieces
+
+
+def _best_cut(phonemes: list[str], limit: int) -> int:
+    """Index to cut at: after a clause break, else a word break, else limit."""
+    floor = limit // 2
+    for breaks in (_CLAUSE_BREAKS, frozenset(_WORD_BREAK)):
+        for i in range(limit, floor, -1):
+            if phonemes[i - 1] in breaks:
+                return i
+    return limit
+
+
 def build_scales(
     alpha: float,
     *,
@@ -857,8 +914,7 @@ class PiperTTSRunner:
         if not text.strip():
             return
         for phonemes in self.phonemize(text):
-            if not phonemes:
-                continue
-            pcm = self.synthesize_ids(self.to_ids(phonemes), alpha)
-            if pcm:
-                yield pcm
+            for piece in split_phonemes(phonemes, PROFILE_PHONEMES[2]):
+                pcm = self.synthesize_ids(self.to_ids(piece), alpha)
+                if pcm:
+                    yield pcm
