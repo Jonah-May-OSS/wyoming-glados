@@ -4,8 +4,9 @@
 
 `wyoming-glados` links against [`piper-tts`](https://github.com/OHF-Voice/piper1-gpl),
 which is **GPL-3.0-or-later**. The link is not incidental: `piper_runtime`
-imports `piper.phonemize_espeak` to turn text into phonemes at request time,
-and the published container image ships the package. Text has to become
+imports `piper_tts.phonemize_espeak` (`piper.phonemize_espeak` before 1.9)
+to turn text into phonemes at request time, and the published container
+image ships the package. Text has to become
 phonemes before the VITS model can say anything, so the dependency is on the
 critical path of every synthesis.
 
