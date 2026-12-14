@@ -5,6 +5,8 @@
 import argparse
 import asyncio
 import contextlib
+import ctypes
+import ctypes.util
 import logging
 import os
 import subprocess
@@ -93,6 +95,26 @@ def _warmup(runner: PiperTTSRunner) -> None:
         logger.exception("TensorRT warmup failed; serving without warm engines")
     else:
         logger.info("Warmup complete in %.1fs", time.monotonic() - started)
+
+
+def _release_load_heap() -> None:
+    """Hand memory freed during model loading back to the OS.
+
+    Parsing the ONNX graph and building or deserializing the TensorRT engines
+    leaves a lot of freed-but-retained glibc heap behind; the steady state
+    never touches it again. Measured on the lab pod: 1359 -> 1239 MiB RSS,
+    with no effect on synthesis latency. A no-op off glibc (musl, macOS).
+    """
+    libc_name = ctypes.util.find_library("c")
+    if libc_name is None:
+        return
+    try:
+        malloc_trim = ctypes.CDLL(libc_name).malloc_trim
+    except (OSError, AttributeError):
+        return
+    malloc_trim.argtypes = [ctypes.c_size_t]
+    malloc_trim.restype = ctypes.c_int
+    malloc_trim(0)
 
 
 async def main() -> None:
@@ -284,6 +306,7 @@ async def main() -> None:
     # briefly unavailable. That trade is worth making deliberately, not as a
     # side effect.
     _warmup(glados_tts)
+    _release_load_heap()
     logger.debug("GLaDOS TTS engine initialized successfully.")
 
     # Create the GladosProcessManager instance
