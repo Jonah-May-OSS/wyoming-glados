@@ -304,6 +304,28 @@ def test_warmup_failure_does_not_kill_the_server(caplog):
     assert "warmup failed" in caplog.text.lower()
 
 
+def test_release_load_heap_trims_the_glibc_heap(monkeypatch):
+    """Load-time garbage goes back to the OS once the engines are warm."""
+    libc = MagicMock()
+    monkeypatch.setattr(mainmod.ctypes.util, "find_library", lambda _name: "libc.so.6")
+    monkeypatch.setattr(mainmod.ctypes, "CDLL", lambda _name: libc)
+    mainmod._release_load_heap()
+    libc.malloc_trim.assert_called_once_with(0)
+
+
+def test_release_load_heap_is_a_no_op_without_glibc(monkeypatch):
+    """No libc, or one without malloc_trim, must not stop the server."""
+    monkeypatch.setattr(mainmod.ctypes.util, "find_library", lambda _name: None)
+    mainmod._release_load_heap()
+
+    def no_libc(_name):
+        raise OSError("not found")
+
+    monkeypatch.setattr(mainmod.ctypes.util, "find_library", lambda _name: "libc")
+    monkeypatch.setattr(mainmod.ctypes, "CDLL", no_libc)
+    mainmod._release_load_heap()
+
+
 @pytest.mark.asyncio
 async def test_advertised_voice_name_follows_the_loaded_voice(monkeypatch):
     """A hardcoded name would drift from --voice-name and confuse clients."""
