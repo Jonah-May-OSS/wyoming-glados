@@ -1,0 +1,65 @@
+# Wyoming-GLaDOS runtime slimming
+
+Reduce serving image size, steady and peak RSS, VRAM and CPU while preserving
+speech quality, time to first audio and completion latency. Keep Python and
+the existing Wyoming API. Revisit Rust or Go separately as a possible major
+release after measuring both slim servers. Jetson work is deferred.
+
+## Phase 1 — Measure synthesis and map the graph
+
+- [x] **T1 — Baseline.** Run `python script/benchmark.py` on an isolated GPU
+  against main with the published voice and default p2 speaker. Record image
+  bytes, cold and cached startup, steady and peak RSS, VRAM, CPU per request,
+  first PCM and completion p50/p95. Verify TensorRT is active and the speaker
+  is p2. Repeat per prompt with five warmups and 30 timed requests.
+  [Measured on glados-02](baseline.md). Restarting with the same two engines
+  reduced RSS from 2,589 to 1,287 MiB and VRAM from 1,088 to 782 MiB.
+  TensorRT was first in both provider lists and the voice selected p2.
+- [ ] **T2 — Quality checks.** Save reference samples for short, ordinary,
+  numeric, multi-sentence and long text. Check streaming order, sample rate,
+  speech duration, clipping, missing words and speaker identity. Compare
+  repeated runs to measure the voice's natural variation before judging
+  differences. The duration predictor is stochastic.
+- [ ] **T3 — Execution providers.** Profile one synthesis per prompt, record
+  which subgraphs require CUDA or CPU and which run in TensorRT, and measure
+  host/device transfers. Check cold and cached builds produce the same
+  partitioning. Include dynamic lengths, scales and multi-speaker inputs.
+  Keep FP32 unless the quality and latency checks support a change.
+
+## Phase 2 — Separate preparation from serving
+
+- [ ] **T1 — Cache identity.** Validate the voice and config hashes, GPU,
+  TensorRT and ORT versions, shape profiles and precision before reuse. Change
+  each in isolation to demonstrate invalidation.
+- [ ] **T2 — Prepare once.** Move model download, graph inspection, profile
+  discovery and engine generation into an idempotent builder. A second run
+  must reuse compatible artifacts. Test incomplete and stale caches.
+- [ ] **T3 — Serving path.** Load the artifacts without graph discovery or
+  rebuilding. Verify with a read-only cache, missing artifacts and a long
+  utterance that triggers the current split-and-retry path.
+
+## Phase 3 — Reduce runtime libraries and CPU
+
+- [ ] **T1 — Dependency budget.** Measure loaded libraries and installed size.
+  GLaDOS is already torch-free. Its ORT TensorRT provider links to TensorRT 10
+  and uses CUDA for parts of the graph. Check the actual dependencies before
+  removing any libraries or changing runtime bindings.
+- [ ] **T2 — Lean runtime feasibility.** Test version-compatible engines only
+  where the graph permits it. Keep a working fallback for unsupported nodes.
+  Require the Phase 1 checks, no unexpected provider fallback and measured
+  resource savings before switching the default.
+- [ ] **T3 — CPU.** Separate GPU waits, ORT thread pools, phonemization and
+  PCM delivery costs. Check each change against idle CPU, CPU per utterance,
+  first audio and completion times, including concurrent clients.
+
+## Phase 4 — Ship and measure both images
+
+- [ ] **T1 — Packaging.** Split builder and runtime requirements and images.
+  Verify the runtime starts on prebuilt artifacts without build dependencies.
+- [ ] **T2 — Deployment.** Exercise Compose and an isolated k3s initContainer
+  with the same GPU and shared volume. Verify clean builds, cache reuse and
+  upgrades. Keep model and speaker selection consistent across containers.
+- [ ] **T3 — Release checks.** Publish matching tags through CI after approval.
+  Compare image size, pull time, startup and all Phase 1 metrics with the
+  baseline, including the cost of the first builder pull. Document deployment
+  and rollback before closing the phase.
