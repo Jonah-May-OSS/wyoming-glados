@@ -64,6 +64,15 @@ while separating preparation from the serving process.
   manifest failed before startup. A 243-phoneme piece at 3x length split and
   retried successfully on TensorRT. All 422 tests, Ruff and ty passed.
 
+### Close recap
+
+Phase 2 closed after [#686](https://github.com/Jonah-May-OSS/wyoming-glados/pull/686)
+passed hosted and GPU CI. On glados-02, preparing p2 separately took 68.8 s.
+Compared with 2.2.0 building at startup, the prepared server retained 1,282
+instead of 2,777 MiB RSS and 780 instead of 1,088 MiB VRAM. With cached
+engines on both sides, RSS fell from 1,391 to 1,282 MiB and VRAM stayed at
+780 MiB. Median completion changed by under 0.2 ms on all four prompts.
+
 ## Phase 3 — Reduce runtime libraries and CPU
 
 - [ ] **T1 — Dependency budget.** Measure loaded libraries and installed size.
