@@ -117,6 +117,62 @@ def _release_load_heap() -> None:
     malloc_trim(0)
 
 
+def _fetch_voice(args: argparse.Namespace) -> None:
+    """Refresh the voice for standalone deployments with an offline fallback."""
+    # Fetch the voice before startup. download.py verifies what is already
+    # on disk and only pulls what is missing, so this is cheap on restart.
+
+    try:
+        subprocess.run(
+            [
+                sys.executable,
+                str(SCRIPT_DIR / "download.py"),
+                "--model-dir",
+                str(args.models_dir),
+                "--voice-name",
+                args.voice_name,
+                *(["--debug"] if args.debug else []),
+            ],
+            timeout=300,
+            check=True,
+        )
+        logger.info("Voice model downloaded (or already up-to-date).")
+    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
+        error_msg = (
+            "timeout after 300s"
+            if isinstance(e, subprocess.TimeoutExpired)
+            else f"exit {e.returncode}"
+        )
+        logger.error("Voice model download failed (%s).", error_msg)
+
+        # Whether that is fatal depends on what is already on disk. Continuing
+        # with no voice at all means PiperTTSRunner below raises
+        # FileNotFoundError from _load, which surfaces as a traceback about a
+        # missing file rather than the actual problem, which is that the
+        # download failed. Say so and exit.
+        #
+        # But a failed refresh with a usable voice present is survivable, and
+        # exiting there would take a working offline deployment down over a
+        # transient network problem. Serve what we have.
+        # Both files, not just the graph: PiperTTSRunner reads the .json for
+        # the phoneme_id_map and speaker table, and does so without a guard, so
+        # a half-downloaded voice would still die with a bare traceback about a
+        # missing .json - the exact failure this branch exists to prevent.
+        voice_path = args.models_dir / f"{args.voice_name}.onnx"
+        config_path = args.models_dir / f"{args.voice_name}.onnx.json"
+        missing = [str(p) for p in (voice_path, config_path) if not p.exists()]
+        if missing:
+            logger.error(
+                "Voice incomplete after a failed download (missing %s); cannot serve.",
+                ", ".join(missing),
+            )
+            sys.exit(1)
+        logger.warning(
+            "Continuing with the existing voice at %s; it may be out of date.",
+            voice_path,
+        )
+
+
 async def main() -> None:
     """Run the GLaDOS TTS server until the process is stopped."""
     parser = argparse.ArgumentParser(description="GLaDOS TTS Server")
@@ -174,64 +230,19 @@ async def main() -> None:
             "whichever speaker came first in the corpus."
         ),
     )
+    parser.add_argument(
+        "--prepared-only",
+        action="store_true",
+        help="Require a prepared voice and skip downloads and profile discovery",
+    )
     args = parser.parse_args()
 
     # Setup logging
 
     setup_logging(args.debug, args.log_format)
 
-    # Fetch the voice before startup. download.py verifies what is already
-    # on disk and only pulls what is missing, so this is cheap on restart.
-
-    try:
-        subprocess.run(
-            [
-                sys.executable,
-                str(SCRIPT_DIR / "download.py"),
-                "--model-dir",
-                str(args.models_dir),
-                "--voice-name",
-                args.voice_name,
-                *(["--debug"] if args.debug else []),
-            ],
-            timeout=300,
-            check=True,
-        )
-        logger.info("Voice model downloaded (or already up-to-date).")
-    except (subprocess.CalledProcessError, subprocess.TimeoutExpired) as e:
-        error_msg = (
-            "timeout after 300s"
-            if isinstance(e, subprocess.TimeoutExpired)
-            else f"exit {e.returncode}"
-        )
-        logger.error("Voice model download failed (%s).", error_msg)
-
-        # Whether that is fatal depends on what is already on disk. Continuing
-        # with no voice at all means PiperTTSRunner below raises
-        # FileNotFoundError from _load, which surfaces as a traceback about a
-        # missing file rather than the actual problem, which is that the
-        # download failed. Say so and exit.
-        #
-        # But a failed refresh with a usable voice present is survivable, and
-        # exiting there would take a working offline deployment down over a
-        # transient network problem. Serve what we have.
-        # Both files, not just the graph: PiperTTSRunner reads the .json for
-        # the phoneme_id_map and speaker table, and does so without a guard, so
-        # a half-downloaded voice would still die with a bare traceback about a
-        # missing .json - the exact failure this branch exists to prevent.
-        voice_path = args.models_dir / f"{args.voice_name}.onnx"
-        config_path = args.models_dir / f"{args.voice_name}.onnx.json"
-        missing = [str(p) for p in (voice_path, config_path) if not p.exists()]
-        if missing:
-            logger.error(
-                "Voice incomplete after a failed download (missing %s); cannot serve.",
-                ", ".join(missing),
-            )
-            sys.exit(1)
-        logger.warning(
-            "Continuing with the existing voice at %s; it may be out of date.",
-            voice_path,
-        )
+    if not args.prepared_only:
+        _fetch_voice(args)
 
     # Define voice attribution and voices
     #
@@ -283,29 +294,13 @@ async def main() -> None:
         models_dir=args.models_dir,
         voice_name=args.voice_name,
         speaker=args.speaker,
+        prepared_only=args.prepared_only,
     )
-    # NOTE: startup blocks until the TensorRT engines exist, and that happens
-    # in PiperTTSRunner() above - _load calls _trt_profiles, which creates real
-    # sessions to discover the profile inputs. The server binds afterwards.
-    #
-    # This used to run on a background thread, with a comment claiming the
-    # server accepted connections immediately and early requests fell back to
-    # the CUDA provider. That stopped being true when engine construction moved
-    # into session creation: by the time the thread started there was nothing
-    # left to defer, and _warmup measures 0.03s against a cold build of ~60s.
-    # The thread deferred nothing and hid where the time actually went.
-    #
-    # So this is synchronous and honest. The real mitigation is the on-disk
-    # engine cache: mount --models-dir on a volume and only the first start on
-    # a given voice and GPU pays the build. Home Assistant will mark the entity
-    # unavailable for that first cold start.
-    #
-    # Backgrounding the whole runner construction would let the server bind
-    # first, but then the first synthesize blocks for the same minute with no
-    # way to say why - a timeout mid-request rather than an entity that is
-    # briefly unavailable. That trade is worth making deliberately, not as a
-    # side effect.
-    _warmup(glados_tts)
+    if args.prepared_only:
+        # A failed prepared session must never advertise readiness.
+        glados_tts.warmup()
+    else:
+        _warmup(glados_tts)
     _release_load_heap()
     logger.debug("GLaDOS TTS engine initialized successfully.")
 

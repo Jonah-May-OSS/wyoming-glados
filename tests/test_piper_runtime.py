@@ -538,26 +538,71 @@ class TestBakedModels:
         assert "scales" not in session.feeds[0]
 
 
+@pytest.fixture
+def cache_target(monkeypatch):
+    target = {
+        "gpu": "RTX 3050 (sm86)",
+        "tensorrt": "10.16.1.11",
+        "onnxruntime": "1.32.0",
+    }
+    monkeypatch.setattr("piper_runtime.runner._engine_target", lambda: target)
+    return target
+
+
+@pytest.mark.usefixtures("cache_target")
 class TestEngineCacheDir:
     def _model(self, tmp_path, name, content):
         path = tmp_path / name
+        path.with_suffix(".onnx.json").write_text("{}", encoding="utf8")
         path.write_bytes(content)
         return path
 
-    def test_same_content_gives_the_same_directory(self, tmp_path):
+    def test_renaming_a_voice_changes_ort_engine_names(self, tmp_path):
         a = self._model(tmp_path, "a.onnx", b"weights")
         b = self._model(tmp_path, "b.onnx", b"weights")
-        assert engine_cache_dir(tmp_path, a) == engine_cache_dir(tmp_path, b)
+        assert engine_cache_dir(tmp_path, a) != engine_cache_dir(tmp_path, b)
 
     def test_different_weights_give_different_directories(self, tmp_path):
         """ONNX Runtime keys engines on topology, so retrains would collide."""
-        old = self._model(tmp_path, "old.onnx", b"epoch-33")
-        new = self._model(tmp_path, "new.onnx", b"epoch-64")
-        assert engine_cache_dir(tmp_path, old) != engine_cache_dir(tmp_path, new)
+        model = self._model(tmp_path, "voice.onnx", b"epoch-33")
+        old_cache = engine_cache_dir(tmp_path, model)
+        model.write_bytes(b"epoch-64")
+        assert old_cache != engine_cache_dir(tmp_path, model)
 
     def test_lives_under_the_shared_trt_cache_root(self, tmp_path):
         model = self._model(tmp_path, "v.onnx", b"weights")
-        assert engine_cache_dir(tmp_path, model).parent == tmp_path / "trt_cache"
+        assert engine_cache_dir(tmp_path, model).parent.parent == tmp_path / "trt_cache"
+
+    @pytest.mark.parametrize("field", ["gpu", "tensorrt", "onnxruntime"])
+    def test_target_isolates_timings_and_engines(self, tmp_path, cache_target, field):
+        model = self._model(tmp_path, "v.onnx", b"voice")
+        first = engine_cache_dir(tmp_path, model)
+        cache_target[field] += "-changed"
+        assert engine_cache_dir(tmp_path, model).parent != first.parent
+
+    @pytest.mark.parametrize(
+        "field",
+        [
+            "PROFILE_PHONEMES",
+            "PROFILE_FRAMES",
+            "TRT_FP16",
+            "BUILDER_OPTIMIZATION_LEVEL",
+            "config",
+        ],
+    )
+    def test_build_inputs_invalidate_engines(self, tmp_path, monkeypatch, field):
+        model = self._model(tmp_path, "v.onnx", b"voice")
+        first = engine_cache_dir(tmp_path, model)
+        if field == "config":
+            model.with_suffix(".onnx.json").write_text(
+                '{"speaker": 2}', encoding="utf8"
+            )
+        else:
+            new_value = (1, 2, 3) if field.startswith("PROFILE") else True
+            monkeypatch.setattr("piper_runtime.runner." + field, new_value)
+        changed = engine_cache_dir(tmp_path, model)
+        assert changed != first
+        assert changed.parent == first.parent
 
     def test_reverting_reuses_the_earlier_directory(self, tmp_path):
         model = self._model(tmp_path, "v.onnx", b"epoch-33")
@@ -926,6 +971,7 @@ class TestSavedProfiles:
         assert load_saved_profiles(tmp_path) is None
 
 
+@pytest.mark.usefixtures("cache_target")
 class TestLoadWithSavedProfiles:
     """_load skips the probes when a previous start saved its profiles.
 
@@ -970,6 +1016,22 @@ class TestLoadWithSavedProfiles:
 
     def _load(self, tmp_path):
         return PiperTTSRunner(tmp_path, voice_name="voice", phonemizer=FakePhonemizer())
+
+    def test_prepared_only_fails_before_opening_an_incomplete_cache(
+        self, tmp_path, monkeypatch
+    ):
+        cache_dir, opened, probes, _ = self._setup(tmp_path, monkeypatch)
+        cache_dir.mkdir(parents=True)
+        save_profiles(cache_dir, PROFILES)
+        with pytest.raises(RuntimeError, match="piper_runtime.build"):
+            PiperTTSRunner(
+                tmp_path,
+                voice_name="voice",
+                phonemizer=FakePhonemizer(),
+                prepared_only=True,
+            )
+        assert opened == probes == []
+        assert load_saved_profiles(cache_dir) == PROFILES
 
     def test_first_start_discovers_and_saves(self, tmp_path, monkeypatch):
         cache_dir, opened, probes, discovered = self._setup(tmp_path, monkeypatch)

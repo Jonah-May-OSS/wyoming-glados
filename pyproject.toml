@@ -26,6 +26,7 @@ license-files = ["LICENSE.md", "NOTICE.md"]
 # excluded from the image by .dockerignore too.
 [tool.setuptools]
 packages = ["server", "piper_runtime"]
+py-modules = ["download"]
 
 [tool.setuptools.dynamic]
 version = { file = "VERSION" }

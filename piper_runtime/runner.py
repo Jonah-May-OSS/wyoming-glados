@@ -44,11 +44,15 @@ graph to avoid constant host/device copies.
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import importlib
+import importlib.metadata
 import json
 import logging
 import re
+import sys
+import tempfile
 import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
@@ -57,6 +61,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from .artifacts import is_prepared
 from .normalize import normalize_text
 
 _LOGGER = logging.getLogger(__name__)
@@ -81,6 +86,7 @@ WARMUP_PHONEMES = ("ɑ", "a", "ə", "ɪ", "i", "oʊ", "ˈoʊ")
 # saved at build time is paid back only once per voice while cold-start delay
 # is felt on every deploy, the trade favours building fast.
 BUILDER_OPTIMIZATION_LEVEL = 2
+TRT_FP16 = False
 
 # VITS inference scales: [noise_scale, length_scale, noise_w].
 DEFAULT_NOISE_SCALE = 0.667
@@ -267,7 +273,7 @@ def build_providers(
                     "trt_force_timing_cache": True,
                     "trt_builder_optimization_level": builder_optimization_level,
                     # Deliberately FP32; see the module docstring.
-                    "trt_fp16_enable": False,
+                    "trt_fp16_enable": TRT_FP16,
                     **(profiles or {}),
                 },
             )
@@ -389,22 +395,59 @@ def model_fingerprint(model_path: Path, chunk_size: int = 1 << 20) -> str:
     return digest.hexdigest()[:16]
 
 
+def _gpu_identity() -> str:
+    """Identify CUDA ordinal zero, the default ORT device after visibility filtering."""
+    cuda = ctypes.CDLL("nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1")
+    device = ctypes.c_int()
+    name = ctypes.create_string_buffer(256)
+    major, minor = ctypes.c_int(), ctypes.c_int()
+    if (
+        cuda.cuInit(0)
+        or cuda.cuDeviceGet(ctypes.byref(device), 0)
+        or cuda.cuDeviceGetName(name, len(name), device)
+        or cuda.cuDeviceComputeCapability(
+            ctypes.byref(major), ctypes.byref(minor), device
+        )
+    ):
+        raise RuntimeError("Cannot identify CUDA device zero")
+    return f"{name.value.decode()} (sm{major.value}{minor.value})"
+
+
+def _engine_target() -> dict[str, str]:
+    """Return the hardware and software identity shared by compatible voices."""
+    import onnxruntime as ort
+
+    return {
+        "gpu": _gpu_identity(),
+        "tensorrt": importlib.metadata.version("tensorrt-cu13-libs"),
+        "onnxruntime": ort.__version__,
+    }
+
+
+def _cache_key(fields: Mapping[str, object]) -> str:
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:24]
+
+
 def engine_cache_dir(models_dir: Path, model_path: Path) -> Path:
-    """Per-model TensorRT engine cache directory.
+    """Group timing caches by target and engines by voice and build settings.
 
-    This must be keyed on the model's CONTENT, and the reason is a trap worth
-    spelling out. ONNX Runtime names cached engines after a hash of the graph
-    TOPOLOGY, not its weights - re-exporting the same architecture from a newer
-    training checkpoint yields the identical engine filename. With one shared
-    cache directory the stale engine is loaded and the server keeps speaking
-    with the OLD weights, reporting no error: warmup is instant, the provider
-    list still says TensorRT, and nothing in the logs looks wrong.
-
-    Hashing the file puts each export in its own directory, so new weights
-    always trigger a rebuild and rolling back to a previous voice reuses the
-    engines it already had.
+    ORT's graph hash cannot distinguish retrains with identical topology.
+    Include weights and config contents so replacing either one invalidates
+    both the engines and their saved profile map. Old directories remain
+    available if the deployment rolls back.
     """
-    return models_dir / "trt_cache" / model_fingerprint(model_path)
+    target = _cache_key(_engine_target())
+    voice = _cache_key(
+        {
+            "filename": model_path.name,
+            "model": model_fingerprint(model_path),
+            "config": model_fingerprint(model_path.with_suffix(".onnx.json")),
+            "profiles": _profile_bounds(),
+            "fp16": TRT_FP16,
+            "optimization": BUILDER_OPTIMIZATION_LEVEL,
+        }
+    )
+    return models_dir / "trt_cache" / target / voice
 
 
 # A graph partitioned into one engine needs no unifying.
@@ -412,7 +455,7 @@ _MIN_ENGINES_TO_UNIFY = 2
 _PROFILE_CACHE_FILE = re.compile(r"^(?P<graph>.+)_\d+_\d+_(?P<arch>sm\d+)\.profile$")
 
 
-def unify_profile_cache(cache_dir: Path) -> int:
+def unify_profile_cache(cache_dir: Path, *, strict: bool = False) -> int:
     """Make every cached engine's `.profile` hold the whole explicit profile.
 
     Without this, the engine cache never hits and every start rebuilds both
@@ -438,8 +481,9 @@ def unify_profile_cache(cache_dir: Path) -> int:
     next start unifies again. Files are grouped by graph and GPU architecture,
     so two GPUs sharing a cache are never merged.
 
-    Returns the number of files rewritten. Like the profile discovery, any
-    failure leaves the cache as it was, which costs only the rebuild.
+    Return the number of files rewritten. Standalone startup tolerates partial
+    rewrites because ORT can rebuild. Strict preparation discards the stage
+    on any failure so a partial rewrite cannot be published.
     """
     try:
         # Local: flatbuffers is an onnxruntime dependency, and the profile
@@ -449,6 +493,8 @@ def unify_profile_cache(cache_dir: Path) -> int:
         groups: dict[tuple[str, str], list[Path]] = {}
         for path in sorted(cache_dir.glob("*.profile")):
             match = _PROFILE_CACHE_FILE.match(path.name)
+            if strict and not match:
+                raise ValueError(f"Unrecognized TensorRT profile name: {path.name}")
             if match:
                 groups.setdefault((match["graph"], match["arch"]), []).append(path)
 
@@ -475,6 +521,8 @@ def unify_profile_cache(cache_dir: Path) -> int:
             )
         return rewritten
     except Exception as exc:  # noqa: BLE001 - never block startup
+        if strict:
+            raise
         _LOGGER.warning("Could not unify the TensorRT profile cache (%s)", exc)
         return 0
 
@@ -671,8 +719,14 @@ class PiperTTSRunner:
         phonemizer: Any = None,
         phoneme_id_map: dict[str, Sequence[int]] | None = None,
         speaker: str | int | None = None,
+        build_dir: Path | None = None,
+        prepared_only: bool = False,
     ) -> None:
         """Load the voice, or accept injected collaborators for testing."""
+        if prepared_only and (
+            not use_trt or build_dir is not None or session is not None
+        ):
+            raise ValueError("Prepared serving requires a cached TensorRT session")
         self.models_dir = Path(models_dir)
         self.voice_name = voice_name
         self.model_path = self.models_dir / f"{voice_name}.onnx"
@@ -705,7 +759,9 @@ class PiperTTSRunner:
         self.length_scale = DEFAULT_LENGTH_SCALE
 
         if self.session is None:
-            self._load(use_trt=use_trt)
+            self._load(
+                use_trt=use_trt, build_dir=build_dir, prepared_only=prepared_only
+            )
         elif self._phoneme_id_map is None:
             raise ValueError("phoneme_id_map is required when injecting a session")
 
@@ -899,13 +955,31 @@ class PiperTTSRunner:
             _LOGGER.warning("Shape-profile setup failed (%s); continuing without", exc)
             return None
 
-    def _load(self, *, use_trt: bool) -> None:
-        """Create the ONNX Runtime session and load the voice config."""
-        # Local: importing onnxruntime loads the CUDA libraries with it.
-        # Keeping it here is what lets the tests drive this class with an
-        # injected session and no GPU stack present.
+    def _prepared_session(self) -> Any:
+        """Validate artifacts before ORT can touch the engine cache."""
         import onnxruntime as ort
 
+        directory = engine_cache_dir(self.models_dir, self.model_path)
+        profiles = load_saved_profiles(directory)
+        if not profiles or not is_prepared(directory):
+            raise RuntimeError(
+                f"Missing or invalid prepared engines at {directory}. "
+                "Run python -m piper_runtime.build on the serving GPU."
+            )
+        session = ort.InferenceSession(
+            str(self.model_path),
+            providers=build_providers(
+                directory, timing_cache_dir=directory.parent, profiles=profiles
+            ),
+        )
+        if "TensorrtExecutionProvider" not in session.get_providers():
+            raise RuntimeError("Prepared voice requires the TensorRT provider")
+        return session
+
+    def _load(
+        self, *, use_trt: bool, build_dir: Path | None, prepared_only: bool
+    ) -> None:
+        """Create the ONNX Runtime session and load the voice config."""
         if not self.model_path.exists():
             raise FileNotFoundError(f"Voice model not found: {self.model_path}")
 
@@ -923,10 +997,57 @@ class PiperTTSRunner:
         self.noise_w = float(inference.get("noise_w", DEFAULT_NOISE_W))
         self.length_scale = float(inference.get("length_scale", DEFAULT_LENGTH_SCALE))
 
-        cache_dir = engine_cache_dir(self.models_dir, self.model_path)
-        cache_dir.mkdir(parents=True, exist_ok=True)
-        timing_dir = cache_dir.parent
-        timing_dir.mkdir(parents=True, exist_ok=True)
+        session = (
+            self._prepared_session()
+            if prepared_only
+            else self._open_or_build(use_trt, build_dir)
+        )
+        self.session = session
+        _LOGGER.info("Piper voice loaded, providers: %s", session.get_providers())
+        # By default ORT answers any TensorRT run failure by rebuilding the
+        # session on the CUDA provider - permanently, and about 6x slower
+        # (measured 14 -> 85 ms for a 510-id sentence). One utterance whose
+        # decoder length overruns PROFILE_FRAMES would cost every later
+        # request that. Strict mode makes the run raise instead, with the
+        # TensorRT session left intact; _synthesize_piece splits and retries.
+        self._strict_trt = (
+            "TensorrtExecutionProvider" in session.get_providers()
+            and hasattr(session, "disable_fallback")
+        )
+        if self._strict_trt:
+            session.disable_fallback()
+
+        if self._phonemizer is None:
+            self._phonemizer = _espeak_phonemizer_class()()
+
+    def _open_or_build(self, use_trt: bool, build_dir: Path | None) -> Any:
+        """Discover profiles and build engines for the builder or legacy server."""
+        # Local: importing onnxruntime loads the CUDA libraries with it.
+        # Keeping it here is what lets the tests drive this class with an
+        # injected session and no GPU stack present.
+        import onnxruntime as ort
+
+        cache_dir = self.models_dir
+        if build_dir is not None:
+            cache_dir = build_dir
+            cache_dir.mkdir()
+        elif use_trt:
+            try:
+                cache_dir = engine_cache_dir(self.models_dir, self.model_path)
+            except (
+                OSError,
+                RuntimeError,
+                importlib.metadata.PackageNotFoundError,
+            ) as exc:
+                # Preserve provider fallback on hosts without NVIDIA libraries.
+                # An unknown target must never share persistent engine plans.
+                _LOGGER.warning(
+                    "Cannot identify TensorRT target (%s), using a private cache", exc
+                )
+                self._private_cache = tempfile.TemporaryDirectory(prefix="glados-trt-")
+                cache_dir = Path(self._private_cache.name) / "engines"
+            cache_dir.mkdir(parents=True, exist_ok=True)
+        timing_dir = cache_dir.parent if build_dir is None else build_dir.parent.parent
 
         def open_session(profiles: dict[str, str] | None) -> Any:
             return ort.InferenceSession(
@@ -962,23 +1083,7 @@ class PiperTTSRunner:
             session = open_session(profiles)
             if profiles:
                 save_profiles(cache_dir, profiles)
-        self.session = session
-        _LOGGER.info("Piper voice loaded, providers: %s", session.get_providers())
-        # By default ORT answers any TensorRT run failure by rebuilding the
-        # session on the CUDA provider - permanently, and about 6x slower
-        # (measured 14 -> 85 ms for a 510-id sentence). One utterance whose
-        # decoder length overruns PROFILE_FRAMES would cost every later
-        # request that. Strict mode makes the run raise instead, with the
-        # TensorRT session left intact; _synthesize_piece splits and retries.
-        self._strict_trt = (
-            "TensorrtExecutionProvider" in session.get_providers()
-            and hasattr(session, "disable_fallback")
-        )
-        if self._strict_trt:
-            session.disable_fallback()
-
-        if self._phonemizer is None:
-            self._phonemizer = _espeak_phonemizer_class()()
+        return session
 
     def phonemize(self, text: str) -> list[list[str]]:
         """Split text into sentences of phonemes.
@@ -1133,8 +1238,11 @@ class PiperTTSRunner:
                 len(phonemes),
                 exc_info=True,
             )
+            enable_fallback = getattr(self.session, "enable_fallback", None)
+            if not callable(enable_fallback):
+                raise
+            enable_fallback()
             self._strict_trt = False
-            self.session.enable_fallback()  # ty: ignore[missing-attribute]
             return [self.synthesize_ids(self.to_ids(phonemes), alpha)]
 
     def _synthesize_halving(
