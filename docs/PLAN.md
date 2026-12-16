@@ -97,6 +97,13 @@ engines on both sides, RSS fell from 1,391 to 1,282 MiB and VRAM stayed at
   two. All 30 p2 audio checks passed. Blocking GPU waits slowed first audio,
   so CUDA and ORT scheduling remain unchanged.
 
+### Close recap
+
+Phase 3 closed after [#687](https://github.com/Jonah-May-OSS/wyoming-glados/pull/687)
+passed GPU and hosted checks. PCM framing saved about 7% CPU. Keep full
+TensorRT, the CUDA fallback and default wait scheduling. Recheck concurrent
+first audio and the cuDNN fallback when packaging.
+
 ## Phase 4 — Ship and measure both images
 
 - [ ] **T1 — Packaging.** Split builder and runtime requirements and images.
