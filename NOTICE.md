@@ -1,18 +1,11 @@
 # Notices
 
-## Why this project is GPL-3.0-or-later
+## GPL-3.0-or-later
 
-`wyoming-glados` links against [`piper-tts`](https://github.com/OHF-Voice/piper1-gpl),
-which is **GPL-3.0-or-later**. The link is not incidental: `piper_runtime`
-imports `piper_tts.phonemize_espeak` (`piper.phonemize_espeak` before 1.9)
-to turn text into phonemes at request time, and the published container
-image ships the package. Text has to become
-phonemes before the VITS model can say anything, so the dependency is on the
-critical path of every synthesis.
-
-That makes the distributed program a combined work, and the GPL requires the
-whole of it to be offered under GPL-3.0-or-later. The project was previously
-MIT, which was incorrect for the artifact we publish.
+The application remains GPL-3.0-or-later. The native server links directly to
+[eSpeak NG](https://github.com/espeak-ng/espeak-ng) for phonemization.
+The voice training pipeline uses [Piper](https://github.com/OHF-Voice/piper1-gpl).
+The 2.3.0 serving stack used Piper's Python package.
 
 ## Prior MIT licence
 

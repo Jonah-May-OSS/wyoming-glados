@@ -1,227 +1,74 @@
 # Wyoming GLaDOS
 
-[Wyoming protocol](https://github.com/rhasspy/wyoming) server providing a GLaDOS
-text-to-speech voice, accelerated with NVIDIA TensorRT.
+Serve the GLaDOS VITS voice to Home Assistant over the
+[Wyoming protocol](https://github.com/rhasspy/wyoming). The 3.0 development
+branch uses Rust for text processing, synthesis scheduling, Wyoming and engine
+preparation. It calls eSpeak NG for phonemes and TensorRT for GPU inference.
+Only the builder uses the ONNX Runtime C API. Neither container needs Python.
 
-The voice is a [VITS](https://arxiv.org/abs/2106.06103) model trained with
-[Piper](https://github.com/OHF-Voice/piper1-gpl) and served through ONNX Runtime
-using the TensorRT execution provider. The server is a heavily stripped down
-version of [wyoming-piper](https://github.com/rhasspy/wyoming-piper).
+On an RTX 3050 the native server used 541 MiB of RSS, down from 1,287 MiB
+with 2.3.0. All 30 plain and streamed recordings matched byte for byte.
+See the [validation results](docs/rust-validation.md) for latency and limitations.
 
-Earlier releases used R2D2FISH's two-stage
-[glados-tts](https://github.com/R2D2FISH/glados-tts) (ForwardTacotron + HiFiGAN
-via torch_tensorrt). That path has been removed. On the same GPU and sentences,
-the VITS model measured:
+## Run the development build
 
-| | ForwardTacotron + HiFiGAN | VITS + ONNX Runtime |
-| --- | --- | --- |
-| median synthesis | 49 ms | **8 ms** |
-| realtime factor | 36-51x | **209x** |
-| time to serving | 41 s | **~2 s** |
-| VRAM (steady state) | 1098 MiB | **536 MiB** |
-| model files on disk | ~267 MB | **~129 MB** |
-
-### Execution providers
-
-The same VITS model, same sentences, on an idle RTX 4080. Median and worst are
-per utterance; realtime factor is audio seconds produced per second of compute.
-
-| provider | median | worst | realtime | warm start |
-| --- | --- | --- | --- | --- |
-| **TensorRT** | **8 ms** | **30 ms** | **209x** | 0.6 s |
-| CUDA | 140 ms | 436 ms | 15x | 3.1 s |
-| CPU | 85 ms | 147 ms | 35x | 1.7 s |
-
-**arm64 gets TensorRT too, but not from PyPI.** `onnxruntime-gpu` ships the
-TensorRT provider only in its x86_64 wheels - the manylinux aarch64 wheel
-carries `libonnxruntime_providers_cuda.so` and no TensorRT provider at all,
-in the current release and in nightlies alike. So this project compiles one:
-a workflow builds ONNX Runtime for aarch64 with `--use_tensorrt` once per
-onnxruntime version and publishes the wheel, and the arm64 images install
-that instead. The build never happens during a release, only on a version
-bump. That matters because of the next paragraph - without it, arm64 would
-fall back to CUDA, which is the slowest of the three for this model.
-
-**Plain CUDA is slower than CPU for this model**, which is worth knowing before
-treating it as the fallback. ONNX Runtime reports the reason: *"28 Memcpy nodes
-are added to the graph for CUDAExecutionProvider"*. VITS has enough ops the
-CUDA provider will not take that the graph ping-pongs between host and device,
-and the transfers cost more than the kernels save. TensorRT compiles the whole
-graph into a handful of engines and does not pay that.
-
-So the provider chain is TensorRT, then CUDA, then CPU, but the middle rung is
-a formality: on a machine where TensorRT cannot load, CPU is the better
-outcome. Watch for it — a TensorRT failure is silent and looks only like a 10x
-slowdown.
-
-VRAM was measured as a delta on an otherwise idle GPU; measuring it while
-training ran inflated the VITS figure to 951 MiB through allocator noise. The
-536 MiB was measured with engines for all seven phoneme buckets resident, so it
-is a real serving cost rather than a best case. Bucketing has since been
-removed in favour of shape profiles, which need one engine rather than seven.
-
-Disk counts what is actually fetched: 61 MB of ONNX plus a 68 MB engine cache
-for VITS, against 267 MB of checkpoints and engines for the old path. The
-legacy release also shipped a 111 MB `tacotron-trt.ts` that was a mislabeled
-copy of `glados-new.pt` and was never downloaded.
-
-It also drops torch and torch-tensorrt from the runtime image entirely, and the
-single-stage graph removes the TorchScript wrapper, the engine-probe subprocess
-and the manual mel windowing the old vocoder needed.
-
-### Shape profiles, and why first start used to be slow
-
-TensorRT compiles an engine for the input shape it first sees, then
-**recompiles whenever a later shape falls outside it**. VITS samples its
-decoder length from a stochastic duration predictor, so that length differs on
-every request — even for identical input. Left to itself, the provider
-therefore rebuilds almost every time:
-
-| | per utterance |
-| --- | --- |
-| no shape profiles | **2939 ms** |
-| explicit profiles | **9.9 ms** |
-
-The fix is to declare the range up front, via `trt_profile_{min,opt,max}_shapes`.
-One engine then covers phoneme counts 8—512 and decoder frames 8—4096
-(about 47 seconds of audio). Anything outside that still works; it just pays a
-rebuild, which is the old behaviour.
-
-The profile inputs are **discovered, not hard-coded**. Because the `scales`
-shape-tensor rejection partitions the graph, TensorRT's subgraph inputs are
-internal tensors like `/Range_output_0`, whose names change on every re-export.
-So the runtime hands ONNX Runtime a deliberately incomplete profile, which
-makes it fail immediately and name exactly what it wants, and repeats that
-until nothing is missing — one subgraph is named per attempt, so a single
-pass under-reports. Probes never compile: validation happens before any build.
-If discovery fails for any reason the server logs it and runs without profiles,
-which is simply the slower path.
-
-**What this replaced.** Earlier versions padded every utterance up to one of
-seven phoneme buckets, warmed each bucket three times, and capped the whole
-thing with a five-minute budget. That was three layers of workaround for never
-declaring a shape range: the repeated passes were brute-forcing the profile
-wider until common lengths stopped triggering rebuilds. It was slow and
-unreliable — warming the largest bucket once took over two hours while a
-training job held the card, since the builder benchmarks tactics and thrashes
-when VRAM is squeezed. All of it is gone:
-
-| | before | after |
-| --- | --- | --- |
-| warmup | 275.4 s | **0.4 s** |
-| server cold start | 280 s | **70 s** |
-
-Warmup is now a single synthesis, kept only to prove inference runs before the
-server announces itself.
-
-### Two caches, and why the second one matters more
-
-Engine caches include the model basename, weights, voice configuration, profile bounds,
-precision and builder optimization level. Timing data is shared by voices
-using the same GPU model, compute capability, TensorRT version and ONNX
-Runtime version. The new layout requires one rebuild after upgrading.
-
-| engine build | |
-| --- | --- |
-| brand-new machine, both caches empty | 39.4 s |
-| **retrain, timing cache warm** | **10.1 s** |
-
-Both live in the mounted models directory, so keep that volume.
-
-Builder optimization level is 2, against ONNX Runtime's default of 3. Measured
-on this model with a warm timing cache: level 3 costs 37 s more build for no
-measurable latency gain, and level 0 saves less than a second of build for
-**2.7x slower inference** (27.8 ms against 13.2 ms). Narrowing the profile's
-maximum decoder frames does not help either — 1024 or 2048 frames both built
-*slower* than 4096 — so the range stays wide.
-
-The server warms the voice before it starts listening.
-
-## Usage
-
-The server sends up to 1,024 samples in the first Wyoming audio chunk of
-each synthesized buffer, then up to 4,096 per chunk to reduce framing overhead.
-Use `--samples-per-chunk 1024` for the previous fixed chunk size.
-
-### Prepare engines separately
-
-From a source checkout with GPU dependencies installed, run the builder and
-server on the same GPU with the same voice and models directory.
+Use a CUDA 13 capable NVIDIA GPU, a compatible driver, Docker Compose and the
+NVIDIA Container Toolkit. Run these commands from the checkout root.
 
 ```sh
-python -m piper_runtime.build --models-dir /data
-python __main__.py --models-dir /data --prepared-only --streaming --uri tcp://0.0.0.0:10201
+docker compose -f docker/docker-compose-github.yaml up --build -d
+docker compose -f docker/docker-compose-github.yaml logs -f
 ```
 
-**For retrained or custom voices, add `--local` to the builder command.**
-Without it the downloader manages the model and config, and may replace or
-remove files that differ from the published voice. Use `--voice-name NAME`
-on both commands to select `NAME.onnx` and `NAME.onnx.json`.
+The first start downloads and verifies the voice, then builds two FP32
+engines. The server opens the models volume read-only, checks the manifest
+and warms up before listening on TCP port 10201. Mount only trusted engine
+files. Checksums detect changes but do not authenticate the builder.
 
-The builder needs write access. It checks the voice files, discovers profiles
-and records hashes for each engine and profile. It reuses a verified set on
-later runs. Give the server a read-only mount of the prepared directory.
-Prepared mode skips downloads and profile discovery, and fails before
-listening if verification or warmup fails. Rerun the builder after a voice,
-GPU or runtime change. Without `--prepared-only` the server still handles
-downloads and builds at startup.
+Set `GLADOS_MODELS`, `GPU_ID`, `GLADOS_PORT`, `VOICE_NAME` or `SPEAKER`
+before starting Compose. The default voice uses p2. Direct invocation also
+supports `--uri stdio://`, `--uri unix:///path/to/socket`, `--streaming=false`,
+`--samples-per-chunk` and `--debug`. Serving always requires a prepared cache.
+The native path supports the released four-speaker graph. For a local export
+use [the preview script](dataset_tools/serve_glados.sh) to bypass downloads.
 
-### Pre-requisites
-1. Install and configure Docker
-2. Install and configure the [Nvidia Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
+## Stable deployment and rollback
 
-### Docker Compose (recommended)
-For AMD64 and ARM64 with discrete GPUs, **2.3.0 requires a preparation step**.
-An existing single-container deployment must be updated before pulling the
-new server. Pin 2.2.0 until you can migrate. The [Compose file](docker/docker-compose.yaml)
-runs the matching builder first and mounts the same directory read-only for
-serving. From the repository root, run
+The [published Compose file](docker/docker-compose.yaml) and Kubernetes
+example stay pinned to 2.3.0. Stop the development pair and start the
+published pair with the same model directory to roll back.
 
 ```sh
+docker compose -f docker/docker-compose-github.yaml down
 docker compose -f docker/docker-compose.yaml up -d
 ```
 
-For source builds, use `docker/docker-compose-github.yaml` and add `--build`.
-The default download manages the published voice. For custom voices, read
-the [deployment and rollback instructions](docs/deployment.md) before starting.
-An [initContainer example](examples/glados.yaml) is available for Kubernetes.
+See the [2.3.0 deployment guide](docs/deployment.md). JetPack 6 users should
+stay on [2.3.0-igpu](docker/docker-compose-igpu.yaml). No native JetPack 6
+image is published.
 
-#### Which image does a Jetson need?
+## Development checks
 
-It depends on the JetPack version, because that is where Jetson's CPU
-architecture story changes:
-
-| Device | Image | Why |
-| --- | --- | --- |
-| **JetPack 7 and newer** (Thor) | `captnspdr/wyoming-glados:latest` | JetPack 7 aligned Jetson with **SBSA**, the standard Arm server architecture, and moved to a unified CUDA 13 install across Arm targets. The generic `arm64` slice of the main image is built from the SBSA aarch64 wheels, so it is the correct build - use the same tag as any other machine. |
-| **JetPack 6 and older** | `captnspdr/wyoming-glados:latest-igpu` | Pre-SBSA Tegra needs CUDA and TensorRT builds distinct from the SBSA aarch64 wheels pip ships, which is the entire reason this separate image exists. |
-
-The `-igpu` image is **legacy** and is slated for removal once JetPack 6 is no
-longer supported. It has also never been validated on Jetson hardware; if you
-run it, please report what happens.
-
-For JetPack 6 and older, use the `-igpu` image tag instead:
-```yaml
-version: "3"
-services:
-  wyoming-glados:
-    image: captnspdr/wyoming-glados:latest-igpu
-    container_name: wyoming-glados
-    runtime: nvidia
-    ports:
-      - 10201:10201
-    volumes:
-      - ./models:/usr/src/models:rw
-    environment:
-      - STREAMING=true
-      - DEBUG=false
-      # Optional. The GLaDOS voice already defaults to p2, the expressive
-      # Portal 2 speaker; set this only to pick a different one. Ignored by
-      # single-speaker voices.
-      - SPEAKER=p2
-    restart: unless-stopped
+```sh
+docker buildx build -f docker/Dockerfile --target tests --output type=cacheonly .
+bash script/check-gpu.sh
 ```
 
+The first command runs formatting, Clippy and Rust tests without a GPU.
+The second prepares a new voice on an isolated volume and checks real speech
+and concurrent requests. For timing or WAV capture on a Linux host, build
+the benchmark client and connect it to a running server.
+
+```sh
+docker build -f docker/Dockerfile --target benchmark -t glados-benchmark .
+docker run --rm --network host glados-benchmark --runs 30
+docker run --rm --network host -v "$PWD:/output" glados-benchmark --capture /output/samples
+```
+
+The build copies pinned native NVIDIA and ONNX Runtime libraries from the
+2.3.0 builder and extracts CUDA headers from a verified archive. It never runs
+the donor's interpreter. Rust sources and the native API adapters live in
+[native/glados](native/glados).
 
 ## Connecting to Home Assistant
 ### Adding the TTS engine to Home Assistant
@@ -238,7 +85,9 @@ services:
 
 ## Building the voice
 
-The corpus and training pipeline live in [`dataset_tools/`](dataset_tools/).
+Python is only needed for offline voice work. Install the dataset dependencies
+with `python -m pip install -r requirements-dataset.txt`. The full training
+environment has its own [WSL setup and export guide](dataset_tools/README.md).
 Transcripts and audio come from [theportalwiki.com](https://theportalwiki.com),
 which publishes hand-written transcripts alongside the original 44.1 kHz WAVs —
 so no ASR pass is needed, and cut/unused lines that have no closed-caption entry
@@ -379,10 +228,4 @@ natural break, so -10.0 drops exactly that one clip.
 
 ## Licence
 
-**GPL-3.0-or-later.** This project links against
-[`piper-tts`](https://github.com/OHF-Voice/piper1-gpl) (GPL-3.0-or-later) for
-phonemization, and the published image ships it, so the distributed program is
-a combined work and must be offered under the same terms. It was previously
-labelled MIT, which was wrong for what we publish; the prior MIT notice is
-preserved in [NOTICE.md](NOTICE.md) along with the voice-model and corpus
-attributions.
+GPL-3.0-or-later. See [NOTICE.md](NOTICE.md) for attribution and prior notices.

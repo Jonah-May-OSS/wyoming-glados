@@ -27,3 +27,4 @@ data/
 
 # Model files fetched at runtime into the mounted volume
 models/
+**/target/

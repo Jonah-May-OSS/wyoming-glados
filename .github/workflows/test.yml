@@ -1,251 +1,81 @@
 name: Test GLaDOS TTS Server
 permissions:
   contents: read
-  pull-requests: write
-
 on:
   pull_request:
-    branches: [ main ]
-    paths-ignore:
-      - '.vscode/**'
-      - 'docker/**'
-      - 'GitReleaseManager.yaml'
-      - '**/*.md'
-      - 'renovate.json'
+    branches: [main]
+  workflow_dispatch:
+
+concurrency:
+  group: native-checks-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
-  native_feed_tests:
-    name: Direct TensorRT feed tests
-    runs-on: ubuntu-latest
+  native:
+    name: Native tests and image checks (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98
-      - name: Test the Rust feed parser without GPU libraries
-        working-directory: native/direct-trt
+      - name: Reclaim hosted runner disk space
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /usr/share/swift
+      - name: Check formatting, Clippy and Rust tests
+        run: docker buildx build -f docker/Dockerfile --target tests --output type=cacheonly .
+      - name: Check image contents and native linkage
         run: |
-          rustfmt --edition 2021 --check main.rs
-          rustc --edition=2021 --test main.rs -o "$RUNNER_TEMP/feed-tests"
-          "$RUNNER_TEMP/feed-tests"
-
-  # Add a dependency job that waits for required checks
-  wait_for_checks:
-    name: "Wait for required checks"
-    runs-on: ubuntu-latest
-    steps:
-      # wait-on-check-action-ts self-fails if a check's conclusion is not in
-      # allowed-conclusions (default success,skipped), so no separate "fail if"
-      # gate step is needed.
-      - name: Wait for Ruff check
-        uses: matiasalbarello/wait-on-check-action-ts@8087812521cdb59ebc7751984b31b17209b30eeb # v1.2.0
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          check-name: ruff
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-          wait-interval: 10
-
-      # No pylint step: its checks are now ruff's, waited on above. A wait for
-      # a check that no workflow reports does not pass, it hangs until the
-      # action times out, so this list has to be kept in step with the
-      # workflows that actually run.
-      - name: Wait for ty check
-        uses: matiasalbarello/wait-on-check-action-ts@8087812521cdb59ebc7751984b31b17209b30eeb # v1.2.0
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          check-name: ty
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-          wait-interval: 10
-
-      # Gate the GPU job on the unit tests. There is one self-hosted runner and
-      # the image build competes for it, so spending it on a branch whose tests
-      # already fail is the expensive way to find out.
-      - name: Wait for pytest check
-        uses: matiasalbarello/wait-on-check-action-ts@8087812521cdb59ebc7751984b31b17209b30eeb # v1.2.0
-        with:
-          ref: ${{ github.event.pull_request.head.sha || github.sha }}
-          check-name: pytest
-          repo-token: ${{ secrets.GITHUB_TOKEN }}
-          wait-interval: 10
-
-  test_linux:
-    needs: wait_for_checks
-    name: "Build and Test on Linux (self-hosted runner)"
-    # The only job that needs the self-hosted runners, and the reason they
-    # exist: it asserts the TensorRT execution provider actually LOADS, which
-    # takes a real GPU and driver rather than just the wheels. Every other
-    # job belongs on ubuntu-latest, which is free for this repository.
-    runs-on: self-hosted
-    # Same-repo pull requests only.
-    #
-    # This job checks out the pull request's code and runs it on hardware we
-    # own - installing its requirements files, then starting its server. A
-    # fork PR could point requirements-piper.txt at any sdist or VCS URL, and
-    # pip executes build code during installation, so opening a PR would be
-    # enough to run arbitrary code on the runner. A read-only GITHUB_TOKEN
-    # does not help with that; the exposure is the machine, not the token.
-    #
-    # A fork PR therefore skips this job and needs a maintainer to run it from
-    # a branch in this repository after reading the diff. ruff.yml already
-    # guards its push step on the same condition.
-    if: github.event.pull_request.head.repo.full_name == github.repository
-    steps:
-      # 1. Checkout the repository code
-      - name: Checkout Code
-        uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98
-
-      # gcc/g++, netcat-openbsd and virtualenv are baked into the custom runner
-      # image (local/gpu-runner), so no in-job apt/pip installs are needed.
-
-      # RUNNER_TOOL_CACHE points at the persistent NFS cache, so 3.13 is
-      # downloaded once and restored instantly after.
-      - name: Setup Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
-        with:
-          python-version: '3.13'
-
-      # No CUDA toolkit install: every dependency is a prebuilt wheel
-      # (onnxruntime-gpu, tensorrt, ...) with no source compilation, so nvcc
-      # isn't needed. CUDA runtime comes from the wheels + the self-hosted
-      # runner's nvidia runtime. Installing the toolkit per run wrote ~4GB to
-      # local disk and contributed to a cluster etcd incident.
-
-      # The server defaults --models-dir to $MODELS_DIR (falling back to the
-      # container path /usr/src/models, which isn't writable on a self-hosted
-      # runner). Point it at the persistent NFS cache when available so the
-      # model download is reused across runs; otherwise a writable local dir.
-      - name: Configure models dir
-        run: |
-          if [ -n "$RUNNER_CACHE" ]; then
-            MODELS_DIR="$RUNNER_CACHE/glados/models"
-          else
-            MODELS_DIR="$PWD/models"
-          fi
-          mkdir -p "$MODELS_DIR"
-          echo "MODELS_DIR=$MODELS_DIR" >> "$GITHUB_ENV"
-          echo "Using MODELS_DIR=$MODELS_DIR"
-
-      - name: Setup Virtual Environment
-        run: |
-          python3 -m venv .venv
-          source .venv/bin/activate
-          pip install -r requirements.txt
-          # --no-deps: piper-tts requires the CPU-only onnxruntime, which owns
-          # the same module as onnxruntime-gpu and would silently replace it.
-          pip install --no-deps -r requirements-piper.txt
-          python3 download.py --model-dir "$MODELS_DIR"
-
-      # Reproduce what the image does, because this job exists to test how the
-      # image launches and had stopped doing so.
-      #
-      # onnxruntime dlopens the CUDA/cuDNN/TensorRT libraries at runtime. They
-      # live in the venv's site-packages, which the dynamic loader does not
-      # search. docker/Dockerfile registers them with ldconfig and fails the
-      # build if libnvinfer is missing; this job did neither, so the TensorRT
-      # provider failed to load with "libcublas.so.13: cannot open shared
-      # object file", CUDA failed the same way on libcublasLt, and the server
-      # fell all the way back to CPU - starting, listening, and passing this
-      # job in ten seconds while exercising none of the acceleration it is
-      # here to exercise.
-      #
-      # LD_LIBRARY_PATH rather than ldconfig only because writing
-      # /etc/ld.so.conf.d needs root on a shared runner. The assertion below
-      # is what makes the difference safe: if the path is ever lost, the job
-      # fails instead of silently testing a CPU build.
-      - name: Put the CUDA/TensorRT wheel libraries on the loader path
-        run: |
-          source .venv/bin/activate
-          SP="$(python3 -c 'import site; print(site.getsitepackages()[0])')"
-          LIBS="$SP/tensorrt_libs"
-          for d in "$SP"/nvidia/*/lib; do [ -d "$d" ] && LIBS="$LIBS:$d"; done
-          echo "LD_LIBRARY_PATH=$LIBS${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" >> "$GITHUB_ENV"
-          echo "LD_LIBRARY_PATH set to $LIBS"
-
-      - name: Start GLaDOS TTS Server and Test Listening
-        run: |
-          source .venv/bin/activate
-          # __main__.py reads MODELS_DIR from the environment for --models-dir.
-          nohup python3 __main__.py --uri 'tcp://0.0.0.0:10201' --debug --streaming > server.log 2>&1 &
-          SERVER_PID=$!
-          echo "Started GLaDOS TTS server with PID $SERVER_PID"
-
-          function is_server_listening() {
-            nc -z localhost 10201
-          }
-
-          TIMEOUT=600
-          INTERVAL=10
-          ELAPSED=0
-
-          while ! is_server_listening; do
-            # Fail fast if the server process died (e.g. a native segfault)
-            # instead of waiting out the full timeout.
-            if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-              STATUS=0
-              wait "$SERVER_PID" || STATUS=$?
-              echo "Server process exited prematurely (status $STATUS) before listening."
-              echo "----- server.log -----"
-              cat server.log || true
-              exit 1
-            fi
-            if [ $ELAPSED -ge $TIMEOUT ]; then
-              echo "Server failed to start within $TIMEOUT seconds."
-              kill "$SERVER_PID" 2>/dev/null || true
-              exit 1
-            fi
-            echo "Waiting for server to start... ($ELAPSED/$TIMEOUT seconds elapsed)"
-            sleep $INTERVAL
-            ELAPSED=$((ELAPSED + INTERVAL))
+          for target in runtime builder benchmark; do
+            docker build -f docker/Dockerfile --target "$target" -t "glados:$target" .
+            docker run --rm "glados:$target" --help
+            docker run --rm --entrypoint sh "glados:$target" -ec '
+              test -z "$(find /usr /opt \( -name "python*" -o -name "libpython*" -o -name "*.py" \) -print -quit)"
+              if [ -x /usr/local/bin/glados-native ]; then
+                test -z "$(find /opt -name "libonnxruntime*" -print -quit)"
+              elif [ -x /usr/local/bin/prepare ]; then
+                ldd /opt/glados/lib/libonnxruntime_providers_tensorrt.so | grep "libnvinfer.so.10 => /"
+              fi'
           done
 
-          echo "Server is successfully listening on port 10201."
-          kill $SERVER_PID
-          wait $SERVER_PID 2>/dev/null || true
-          exit 0
-
-      # Listening is not the same as accelerated. onnxruntime falls back
-      # silently - TensorRT to CUDA to CPU - so without this the job's only
-      # real assertion is that a CPU build can open a socket, which is what it
-      # had been quietly asserting.
-      - name: The server must actually be on TensorRT
-        if: always()
+      # Docker on the GPU runner has no Buildx or NVIDIA container runtime.
+      # Transfer exactly the binaries and native libraries tested above.
+      - name: Pack Linux GPU test files
+        if: matrix.arch == 'amd64' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
         run: |
-          echo "--- providers reported at load ---"
-          grep -a "providers:" server.log || true
-          if ! grep -aq "providers:.*TensorrtExecutionProvider" server.log; then
-            echo "FAIL: the server did not load the TensorRT provider."
-            echo "--- provider load errors ---"
-            grep -aiE "Failed to load library|EP Error|Falling back" server.log | head -20
-            exit 1
-          fi
-          echo "TensorRT provider active OK"
-
-      # The other half of the same lesson. TensorRT falling back to CPU was
-      # invisible because nothing asserted it; the speaker default was
-      # invisible for the same reason. Every evaluation of this voice up to
-      # 2026-09-01 ran as p1 - id 0, 210 clips - instead of p2, and the
-      # mangled words that produced were read as an undertrained model.
-      #
-      # export_glados.sh stamps default_speaker into the shipped .onnx.json,
-      # so this asserts on the log line the runner prints at load: it proves
-      # the published voice config actually carries the default, which a
-      # check on the repo alone cannot.
-      - name: The server must resolve the voice's intended speaker
-        if: always()
-        run: |
-          echo "--- speaker selected at load ---"
-          grep -a "Multi-speaker voice" server.log || true
-          if grep -aq "declares no default_speaker" server.log; then
-            echo "FAIL: the published voice config has no default_speaker;"
-            echo "the server fell back to id 0."
-            exit 1
-          fi
-          if ! grep -aq "synthesizing as p2" server.log; then
-            echo "FAIL: expected the voice to synthesize as p2."
-            exit 1
-          fi
-          echo "Default speaker p2 OK"
-
-      - name: Upload Server Logs
-        if: always()
-        uses: actions/upload-artifact@v7
+          set -euo pipefail
+          docker run --rm --entrypoint tar glados:builder -C / -cf - opt/glados opt/espeak usr/local/bin/prepare | gzip -1 > "$RUNNER_TEMP/builder.tar.gz"
+          for pair in runtime:glados-native benchmark:benchmark; do
+            docker run --rm --entrypoint cat "glados:${pair%:*}" "/usr/local/bin/${pair#*:}" > "$RUNNER_TEMP/${pair#*:}"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: matrix.arch == 'amd64' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
         with:
-          name: server-logs
-          path: server.log
+          name: gpu-test-files
+          path: |
+            ${{ runner.temp }}/builder.tar.gz
+            ${{ runner.temp }}/glados-native
+            ${{ runner.temp }}/benchmark
+          compression-level: 0
+          retention-days: 1
+          if-no-files-found: error
+
+  gpu:
+    name: Build and Test on Linux (self-hosted runner)
+    needs: native
+    # Only reviewed repository branches can execute on our GPU machine.
+    if: github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: self-hosted
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: gpu-test-files
+          path: ${{ runner.temp }}/glados-gpu
+      - name: Build engines and check real speech on the runner GPU
+        run: bash script/check-native-gpu.sh "$RUNNER_TEMP/glados-gpu"

@@ -143,11 +143,24 @@ informs 3.0.0. Keep 2.3.0 as the Python reference.
 - [x] **T1 - Direct p2 inference.** Reuse both verified engines, dynamic
   durations, scales and speaker inputs. Check identical audio, split retries,
   concurrent requests, memory and latency against the 2.3.0 server.
-  The [lab worker](../native/direct-trt/README.md) reduced combined RSS from
+  The [lab worker](https://github.com/Jonah-May-OSS/wyoming-glados/blob/bd44f73967acabfbda651bf4d912497387c296f1/native/direct-trt/README.md) reduced combined RSS from
   1,274 to 603-608 MiB on the RTX 3050. All 30 WAVs matched byte for byte.
   Split recovery and two clients passed. The Python front end remains.
-- [ ] **T2 - Packaging.** Remove the serving dependency on ORT for cache
+- [x] **T2 - Packaging.** Remove the serving dependency on ORT for cache
   identity. Measure compressed image bytes, startup and memory for a separate
   experimental image. Preserve the existing Python fallback deployment.
-- [ ] **T3 - Compatibility.** Check additional GPU targets and voices, worker
+  The Rust server and builder use native libraries without an interpreter.
+  On the RTX 3050, the server was ready in 1.08 s, RSS fell from 1,287 to
+  541 MiB and all 30 WAVs matched. The amd64 server measured 310 MB compressed
+  locally (zstd 3). The published 2.3.0 pair remains available for rollback.
+- [x] **T3 - Compatibility.** Check additional GPU targets and voices, worker
   failure handling, concurrency and fallback before considering a rollout.
+  [GPU checks](rust-validation.md) passed on sm86 and sm89. All four
+  speakers, two concurrent clients and the 2.3.0 rollback worked. Missing
+  cache and invalid speaker failed before bind. Release builds exit on panic.
+- [x] **T4 - Retire the Python application.** Switch serving, preparation,
+  benchmarks and application CI to Rust. Verify clean images and keep the
+  offline training pipeline separate. Document the JetPack 6 fallback.
+  The three amd64 images passed Python file scans. The final pair served
+  from a read-only cache. All 23 Rust tests and 144 offline dataset tests
+  passed. Only offline training, export and their checks use Python.

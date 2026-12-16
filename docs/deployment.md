@@ -1,5 +1,8 @@
 # Deploying GLaDOS 2.3.0 on discrete NVIDIA GPUs
 
+This guide covers the stable release. For the Rust development build see
+[the current instructions](../README.md#run-the-development-build).
+
 Use the same version, GPU, model directory and voice in both containers.
 The first run downloads the published voice and builds FP32 engines. Allow
 time for both image pulls and compilation. The server requires a verified
@@ -10,7 +13,7 @@ The separate JetPack 6 image retains its existing startup path.
 
 Run from the checkout root with the NVIDIA Container Toolkit configured.
 The [published](../docker/docker-compose.yaml) and
-[source](../docker/docker-compose-github.yaml) configurations use GPU 0,
+[2.3.0 source](https://github.com/Jonah-May-OSS/wyoming-glados/blob/2.3.0/docker/docker-compose-github.yaml) configurations use GPU 0,
 the published glados voice, its default speaker p2 and port 10201. Set
 `GPU_ID`, `VOICE_NAME`, `SPEAKER`, `GLADOS_MODELS` or `GLADOS_PORT` to override.
 Relative bind paths are relative to the Compose file. The default remains

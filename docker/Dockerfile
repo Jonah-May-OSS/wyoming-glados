@@ -1,259 +1,101 @@
 # syntax=docker/dockerfile:1
+# Extract only native NVIDIA and ORT libraries from the last verified multi-arch build.
+# No interpreter or package manager from that image runs or ships in either target.
+FROM captnspdr/wyoming-glados:2.3.0-builder@sha256:2866d71de6a678a6e01c9e2a1838b61b1d3824819b3b88659ff76ae54f5bbcc0 AS vendor
 
-# ===========================================================================
-# ONNX Runtime for aarch64, with the TensorRT execution provider.
-#
-# onnxruntime-gpu publishes no aarch64 wheel containing
-# libonnxruntime_providers_tensorrt.so - verified against the 1.29.0 release
-# and the 1.30.0.dev20260901001 nightly, 354 entries each, CUDA and shared
-# providers only. So TensorRT on ARM has to be compiled.
-#
-# It is NOT compiled here. .github/workflows/ort-aarch64-wheel.yml builds it
-# once per onnxruntime version and publishes it as a release asset; this
-# stage downloads that. Compiling in-image would put a full CUDA build on the
-# critical path of every release for both architectures; this way a release
-# pays nothing and a version bump pays once.
-#
-# Two stages picked by TARGETARCH, so amd64 never fetches anything: its PyPI
-# wheel already has the provider, and its stage just hands over an empty
-# directory.
-# ===========================================================================
-FROM ubuntu:24.04 AS ortwheel-amd64
-RUN mkdir -p /ortwheel
+# The revision, dictionary fix and build options used by Piper 1.9.2.
+FROM debian:bookworm-slim AS espeak
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        ca-certificates cmake curl g++ libsonic-dev make \
+    && rm -rf /var/lib/apt/lists/*
+ARG ESPEAK_REV=724808c5a83f9ef95fdd0db886ba7ba537ff224a
+ARG ESPEAK_SHA256=7d8ebd78201923a443245362a928999977d1721c3eeba596eafc6ea8db7e243c
+WORKDIR /src/espeak
+RUN curl -fsSL --retry 3 "https://codeload.github.com/espeak-ng/espeak-ng/tar.gz/${ESPEAK_REV}" -o /tmp/espeak.tar.gz \
+    && echo "${ESPEAK_SHA256}  /tmp/espeak.tar.gz" | sha256sum -c - \
+    && tar -xzf /tmp/espeak.tar.gz --strip-components=1 \
+    && sed -i -E '/^  ipa (tS|dZ|S|N|X)$/d' phsource/ph_kyrgyz \
+    && cmake -S . -B /build -DCMAKE_INSTALL_PREFIX=/opt/espeak \
+        -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=ON -DENABLE_TESTS=OFF \
+        -DUSE_ASYNC=OFF -DUSE_MBROLA=OFF -DUSE_LIBSONIC=OFF -DUSE_LIBPCAUDIO=OFF \
+        -DUSE_KLATT=OFF -DUSE_SPEECHPLAYER=OFF -DEXTRA_cmn=ON -DEXTRA_ru=ON \
+    && cmake --build /build --parallel 4 \
+    && cmake --install /build
 
-FROM ubuntu:24.04 AS ortwheel-arm64
-RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates curl \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
-ARG ORT_REF=v1.29.0
-ARG ORT_WHEEL_BASE=https://github.com/Jonah-May-OSS/wyoming-glados/releases/download
-# The wheel filename carries the python and platform tags, so it is read from
-# the checksum file rather than reconstructed here - and then verified with
-# it, which is the point of publishing one.
-RUN set -eu; \
-    mkdir -p /ortwheel; \
-    cd /ortwheel; \
-    BASE="$ORT_WHEEL_BASE/ort-aarch64-$ORT_REF"; \
-    curl -fsSL -o SHA256SUMS.txt "$BASE/SHA256SUMS.txt" \
-      || { echo "No prebuilt ONNX Runtime wheel for $ORT_REF."; \
-           echo "Run the 'ONNX Runtime aarch64 wheel' workflow first."; \
-           exit 1; }; \
-    WHEEL="$(awk '{ print $2 }' SHA256SUMS.txt | sed 's|^[*./]*||' | head -1)"; \
-    [ -n "$WHEEL" ] || { echo "SHA256SUMS.txt names no wheel"; exit 1; }; \
-    curl -fsSL -o "$WHEEL" "$BASE/$WHEEL"; \
-    sha256sum -c SHA256SUMS.txt; \
-    rm -f SHA256SUMS.txt; \
-    ls -l /ortwheel
-
-FROM ortwheel-${TARGETARCH} AS ortwheel
-
-# ===========================================================================
-# Builder: plain Ubuntu, matching the runtime stage exactly.
-#
-# This used to be the NGC TensorRT image (tens of GB), which the old
-# ForwardTacotron backend needed because torch-tensorrt compiled against the
-# CUDA toolkit. Nothing does that any more: onnxruntime-gpu and piper-tts ship
-# manylinux wheels, and tensorrt-cu13 is a small sdist shim that downloads
-# NVIDIA's prebuilt libraries at install time. No nvcc, no CUDA headers, no
-# compiler.
-#
-# Using the same base as the runtime stage also removes the risk the venv
-# relocation used to carry: a --copies venv loads its stdlib from base_prefix,
-# so builder and runtime had to agree on glibc and the python minor version.
-# They are now the same image, so they agree by construction.
-# ===========================================================================
-FROM ubuntu:24.04 AS dependencies
-
-WORKDIR /usr/src
-
-# NOTE: `--copies`
-# makes the venv relocatable onto the slim runtime below. The voice itself is
-# NOT baked in: download.py fetches it into --models-dir at startup, so a
-# retrained voice does not require a new image.
-# Make apt resilient to a stalled mirror connection: without a timeout apt can
-# hang indefinitely on a half-open fetch (observed wedging a multi-hour build);
-# retries + a 30s timeout make it fail fast and recover instead.
-RUN printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' > /etc/apt/apt.conf.d/99network-resilience \
-    && apt-get update && apt-get install -y --no-install-recommends \
-        curl \
-        python3 \
-        python3-pip \
-        python3-venv \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
-
-# The source is COPIED from the build context, not cloned. Cloning fetched
-# whatever was on `main` at build time, which meant (a) pull-request image
-# checks validated main rather than the change under test, and (b) a release
-# tag could publish an image built from a different commit than the tag. The
-# build context is the repo root, so `context: .` in the workflows.
-COPY requirements*.txt /usr/src/wyoming-glados/
-
-# The Linux tensorrt wheel ships ~1.8 GB of Windows cross-compilation builder
-# resources (libnvinfer_builder_resource_win_*). A Linux container cannot
-# target Windows, so they are pure weight - in the image, and in every push and
-# pull. The non-_win_ builder resources ARE required: TensorRT engines are
-# compiled on the deployment device, one resource per GPU architecture.
-WORKDIR /usr/src/wyoming-glados
-#
-# The pip download cache is a BuildKit cache mount, NOT a layer: it is mounted
-# for the duration of the RUN and never committed, so keeping the downloads
-# costs nothing in the image. That is why --no-cache-dir is gone - it was
-# guarding image size against a cache that is not part of the image, at the
-# price of re-downloading ~3 GB of CUDA/TensorRT/cuDNN wheels on every build.
-# For the same reason /root/.cache/pip must NOT be deleted below: that path is
-# the mount, and removing it would empty the cache on every build.
-#
-# The cache id is per-architecture. amd64 and arm64 resolve different wheels
-# for the same requirement, and the multi-arch build runs both concurrently;
-# sharing=locked serialises writers so the two cannot interleave.
+FROM rust:1.100-slim-bookworm AS rust
+FROM espeak AS toolchain
+COPY --from=rust /usr/local/cargo /usr/local/cargo
+COPY --from=rust /usr/local/rustup /usr/local/rustup
+ENV RUSTUP_HOME=/usr/local/rustup CARGO_HOME=/usr/local/cargo PATH=/usr/local/cargo/bin:$PATH
 ARG TARGETARCH
-
-# TRT_ARCH optionally strips the TensorRT builder resources for every GPU
-# architecture except one. The wheel ships eight (ptx, sm75, sm80, sm86,
-# sm89, sm90, sm100, sm120) totalling ~1.9 GB, and a given deployment maps
-# exactly one - measured on an RTX 4080, only sm89 (185 MB) is ever loaded.
-# This is the same argument as the _win_ strip above, with one difference:
-# _win_ is dead unconditionally, while these are dead only for a KNOWN GPU.
-# So the default is empty and keeps all of them, because the published image
-# has to build engines on whatever card it lands on.
-#
-#     docker build --build-arg TRT_ARCH=sm89 ...   # ~1.7 GB smaller
-#
-# Pinning also drops the ptx resource, so the image can no longer JIT for an
-# unrecognised architecture: a pinned image runs on that architecture only.
-# That failure is loud (no engine can be built) rather than silent.
-#
-# The arch is validated before anything is deleted. A typo would otherwise
-# match nothing, strip every resource, and yield an image that looks fine
-# until it cannot build an engine on any GPU at all.
-# cuFFT (~257 MB) comes in with the onnxruntime-gpu [cuda] extra, and this
-# graph has no DFT/STFT nodes for it to serve. Verified by stripping it and
-# re-running all four provider configurations (TRT->CUDA->CPU, TRT->CPU,
-# CUDA->CPU, CPU): all still synthesize valid audio.
-#
-# Preserve the cuDNN fallback. In particular, removing ops or precompiled
-# engines broke Conv in the CUDA-only probe. See docs/runtime.md.
-
-# Empty on amd64, one wheel on arm64. Installed AFTER requirements.txt and
-# with --no-deps, so onnxruntime-gpu's CUDA and cuDNN dependency wheels are
-# still what pulls the runtime libraries in - only the onnxruntime package
-# itself is swapped for the build that has the TensorRT provider.
-COPY --from=ortwheel /ortwheel /tmp/ortwheel
-
-ARG TRT_ARCH=
-RUN --mount=type=cache,id=pip-$TARGETARCH,target=/root/.cache/pip,sharing=locked \
-    python3 -m venv --copies venv \
-    && venv/bin/pip install -U setuptools wheel \
-    && venv/bin/pip install -r requirements.txt \
-    && if ls /tmp/ortwheel/*.whl >/dev/null 2>&1; then \
-         echo "Replacing onnxruntime-gpu with the TensorRT-enabled build:"; \
-         ls -l /tmp/ortwheel/*.whl; \
-         venv/bin/pip install --force-reinstall --no-deps /tmp/ortwheel/*.whl; \
-       fi \
-    && venv/bin/pip install --no-deps -r requirements-piper.txt \
-    && find venv -type d -name __pycache__ -prune -exec rm -rf {} + \
-    && rm -f venv/lib/python3.12/site-packages/tensorrt_libs/*_win_* \
-    && if [ -n "$TRT_ARCH" ]; then \
-         TL=venv/lib/python3.12/site-packages/tensorrt_libs; \
-         ls "$TL/libnvinfer_builder_resource_${TRT_ARCH}.so."* >/dev/null 2>&1 \
-           || { echo "TRT_ARCH=${TRT_ARCH} matches no builder resource; have:"; \
-                ls "$TL"/libnvinfer_builder_resource_*.so.*; exit 1; }; \
-         find "$TL" -name 'libnvinfer_builder_resource_*.so.*' \
-              ! -name "libnvinfer_builder_resource_${TRT_ARCH}.so.*" -delete; \
-       fi \
-    && find venv -name 'libcufft*.so*' -delete \
-    && mkdir -p /extras/tensorrt_libs \
-    && cd venv/lib/python3.12/site-packages \
-    && mv tensorrt_libs/*nvinfer_builder_resource* /extras/tensorrt_libs/ \
-    && mv onnx onnx-*.dist-info /extras/
-
-# Keep the full library set for preparation and untested architectures.
-# Moving files before the final COPY actually saves bytes in the serving layer.
-RUN set -eu; \
-    if [ "$TARGETARCH" = amd64 ]; then \
-      cd venv/lib/python3.12/site-packages; \
-      mkdir -p /extras/nvidia/cudnn/lib; \
-      for lib in adv cnn ext; do \
-        mv "nvidia/cudnn/lib/libcudnn_${lib}.so.9" /extras/nvidia/cudnn/lib/; \
-      done; \
+WORKDIR /src
+ARG TRT_REV=d0faf303ba766f20cd9fd8c413a112fc2e5a397b
+ARG ORT_REV=fab30a46491a40f5e4c968b80e8a59acbbb91b53
+RUN set -eu; mkdir /headers; cd /headers; \
+    for h in NvInfer NvInferImpl NvInferLegacyDims NvInferPluginBase NvInferPluginUtils NvInferRuntime NvInferRuntimeBase NvInferRuntimeCommon NvInferRuntimePlugin NvInferVersion; do \
+        curl -fsSL --retry 4 "https://raw.githubusercontent.com/NVIDIA/TensorRT/$TRT_REV/include/$h.h" -o "$h.h"; \
+    done; \
+    if [ "$TARGETARCH" = arm64 ]; then ORT_REV=v1.29.0; fi; \
+    for h in onnxruntime_c_api onnxruntime_ep_c_api; do \
+        curl -fsSL --retry 4 "https://raw.githubusercontent.com/microsoft/onnxruntime/$ORT_REV/include/onnxruntime/core/session/$h.h" -o "$h.h"; \
+    done; \
+    if grep -q 'include.*onnxruntime_error_code.h' onnxruntime*.h; then \
+        curl -fsSL --retry 4 "https://raw.githubusercontent.com/microsoft/onnxruntime/$ORT_REV/include/onnxruntime/core/session/onnxruntime_error_code.h" -o onnxruntime_error_code.h; \
     fi
+ARG SP=/usr/src/wyoming-glados/venv/lib/python3.12/site-packages
+COPY --from=vendor ${SP}/nvidia/cu13/include/ /headers/
+COPY --from=vendor ${SP}/nvidia/cu13/lib/libcudart.so.13 /native/libcudart.so.13
+RUN set -eu; cd /native; ln -s libcudart.so.13 libcudart.so; \
+    case "$TARGETARCH" in \
+    amd64) wheel=d6/eb/db40d4c8f8c0fa60a142cbfaafee650ca2bdc714e7bce065d60dabfcea49/nvidia_cuda_crt-13.5.79-py3-none-manylinux2014_x86_64.manylinux_2_17_x86_64.whl; checksum=3f0bb34086652b99925eba59087b095fd10d5f9569c25bcb73e666ba4ebebb94;; \
+    arm64) wheel=d7/96/97dafd9bcd88a84c87a74864c680341df12bf754ea6e99ea55053fe93eb3/nvidia_cuda_crt-13.5.79-py3-none-manylinux2014_aarch64.manylinux_2_17_aarch64.whl; checksum=48b30da5298f3f937e6b889397d1f2d2755af2eefedfb8550eab02b35da97056;; \
+    *) exit 1;; esac; \
+    curl -fsSL --retry 4 "https://files.pythonhosted.org/packages/$wheel" -o crt.zip; \
+    echo "$checksum  crt.zip" | sha256sum -c -; cmake -E tar xf crt.zip; cp -r nvidia/cu13/include/crt /headers/
+RUN cp -a /opt/espeak/lib/libespeak-ng.so* /native/
+ENV LD_LIBRARY_PATH=/native LIBRARY_PATH=/native GLADOS_INCLUDE=/headers
+COPY native/glados/Cargo.* ./
+RUN mkdir -p src && touch src/main.rs && cargo fetch --locked
+FROM toolchain AS compile
+COPY VERSION /VERSION
+COPY native/glados/ ./
+RUN --mount=type=cache,target=/src/target cargo build --locked --release \
+    && cp target/release/glados-native target/release/prepare target/release/benchmark /usr/local/bin/
+FROM compile AS tests
+RUN rustup component add clippy rustfmt
+RUN --mount=type=cache,target=/src/target cargo fmt --check \
+    && cargo clippy --locked --all-targets -- -D warnings \
+    && cargo test --locked
 
-# ===========================================================================
-# Runtime: slim Ubuntu (matches the NGC base's Ubuntu 24.04 / glibc /
-# python3.12 so the --copies venv relocates cleanly). Adds only the Python
-# stdlib, libgomp (OpenMP) and ca-certificates
-# (TLS trust; plain ubuntu ships no CA bundle). libcuda.so / nvidia-smi are
-# injected by the NVIDIA container runtime. Drops the ~3.8 GB CUDA devel
-# toolkit + build toolchain that the self-contained venv makes redundant.
-# ===========================================================================
-FROM ubuntu:24.04 AS base
+FROM debian:bookworm-slim AS base
+# Debian includes a Python pretty-printer for GDB with libstdc++.
+RUN rm -f /usr/share/gdb/auto-load/usr/lib/*/libstdc++*.py && rm -rf /usr/share/gcc/python
 
-RUN printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' > /etc/apt/apt.conf.d/99network-resilience \
-    && apt-get update && apt-get install -y --no-install-recommends \
-        python3 \
-        python3.12 \
-        libgomp1 \
-        ca-certificates \
-    && apt-get clean && rm -rf /var/lib/apt/lists/*
+FROM base AS common
+ARG SP=/usr/src/wyoming-glados/venv/lib/python3.12/site-packages
+ENV NVIDIA_VISIBLE_DEVICES=all NVIDIA_DRIVER_CAPABILITIES=compute,utility LD_LIBRARY_PATH=/opt/glados/lib
+COPY --from=espeak /opt/espeak/share/espeak-ng-data/ /opt/espeak/share/espeak-ng-data/
+COPY --from=espeak /opt/espeak/lib/libespeak-ng.so.1.* /opt/glados/lib/
+COPY --from=espeak /usr/lib/*-linux-gnu/libgomp.so.1.* /opt/glados/lib/
+COPY --from=vendor ${SP}/tensorrt_libs/libnvinfer.so.10 ${SP}/nvidia/cu13/lib/libcudart.so.13 /opt/glados/lib/
+RUN ldconfig /opt/glados/lib && ! command -v python && ! command -v python3
 
-ENV NVIDIA_VISIBLE_DEVICES=all \
-    NVIDIA_DRIVER_CAPABILITIES=compute,utility
+FROM common AS builder
+COPY --from=espeak /etc/ssl/certs/ca-certificates.crt /etc/ssl/certs/
+COPY --from=vendor ${SP}/onnxruntime/capi/lib*.so* ${SP}/tensorrt_libs/libnvinfer_builder_resource* \
+    ${SP}/tensorrt_libs/libnvinfer_plugin.so* ${SP}/tensorrt_libs/libnvonnxparser.so* \
+    ${SP}/nvidia/cu13/lib/libcublas* ${SP}/nvidia/cu13/lib/libcurand* ${SP}/nvidia/cu13/lib/libnv* \
+    ${SP}/nvidia/cudnn/lib/libcudnn*.so* /opt/glados/lib/
+COPY --from=compile /usr/local/bin/prepare /usr/local/bin/
+RUN ldconfig /opt/glados/lib && prepare --help
+ENTRYPOINT ["/usr/local/bin/prepare"]
 
-# Use the venv by default.
-ENV VIRTUAL_ENV=/usr/src/wyoming-glados/venv
-ENV PATH="$VIRTUAL_ENV/bin:$PATH"
+FROM base AS benchmark
+COPY --from=compile /usr/local/bin/benchmark /usr/local/bin/
+ENTRYPOINT ["/usr/local/bin/benchmark"]
 
-COPY --from=dependencies /usr/src/wyoming-glados /usr/src/wyoming-glados
-
-# onnxruntime dlopens the CUDA, cuDNN and TensorRT shared libraries at runtime.
-# They live inside the venv's site-packages, which the dynamic loader does not
-# search. Registering them with ldconfig is preferred over LD_LIBRARY_PATH:
-# an env var is lost through anything that resets the environment (a login
-# shell, a supervisor, docker exec), and the failure is silent - the provider
-# just fails to load and every request falls back to CPU.
-#
-# Registered is not the same as loadable. onnxruntime reports a provider it
-# was compiled with even when the .so behind it cannot resolve its own
-# dependencies, and it then falls back to CPU in silence. That is not
-# hypothetical: the CI job that launches this server the same way ran on CPU
-# because libcublas.so.13 was unresolvable - it started, listened, and
-# passed. ldd is what turns that into a build failure.
-#
-# This asserts TensorRT on BOTH architectures, which it could not do while
-# arm64 was installing the stock aarch64 wheel - that one has no TensorRT
-# provider at all. The ortwheel stage now supplies a compiled one, and its
-# download fails hard if the wheel is missing, so there is no path to an
-# arm64 image without the provider. If this ever fails on arm64, the wheel is
-# the thing to look at, not this check.
-RUN set -eu; \
-    SP=/usr/src/wyoming-glados/venv/lib/python3.12/site-packages; \
-    { ls -d "$SP"/tensorrt_libs 2>/dev/null || true; \
-      ls -d "$SP"/nvidia/*/lib 2>/dev/null || true; } \
-         > /etc/ld.so.conf.d/wyoming-glados.conf; \
-    ldconfig; \
-    ldconfig -p | grep -q libnvinfer.so.10 \
-      || { echo "libnvinfer not registered"; exit 1; }; \
-    PROVIDER="$SP/onnxruntime/capi/libonnxruntime_providers_tensorrt.so"; \
-    [ -f "$PROVIDER" ] \
-      || { echo "TensorRT provider library missing at $PROVIDER"; exit 1; }; \
-    MISSING="$(ldd "$PROVIDER" | grep 'not found' || true)"; \
-    [ -z "$MISSING" ] \
-      || { echo "provider has unresolved libraries:"; echo "$MISSING"; exit 1; }; \
-    echo "TensorRT provider resolves OK on $(uname -m)"
-
-WORKDIR /usr/src/wyoming-glados
-COPY __main__.py download.py VERSION ./
-COPY piper_runtime/ piper_runtime/
-COPY server/ server/
-COPY docker/run.sh /run.sh
-
-# Both images share the large serving layers. Only preparation adds the
-# ONNX graph inspector and native TensorRT compiler resources.
-FROM base AS builder
-COPY --from=dependencies /extras/ /usr/src/wyoming-glados/venv/lib/python3.12/site-packages/
-RUN ldconfig
-ENTRYPOINT ["python", "-m", "piper_runtime.build"]
-
-FROM base AS runtime
+FROM common AS runtime
+COPY --from=compile /usr/local/bin/glados-native /usr/local/bin/
+RUN glados-native --help
 EXPOSE 10201
-ENTRYPOINT ["bash", "/run.sh", "--prepared-only"]
+ENTRYPOINT ["/usr/local/bin/glados-native"]
