@@ -2,10 +2,34 @@
 
 ## Decision
 
-Keep the Python servers and builders for now. The next experiment worth
-running is caching Whisper's fixed special-token encodings. A full language
-port would be a major release. No Rust or Go prototype has been benchmarked.
-These are host profiles of the released Python stacks on the same RTX 3050.
+Use Rust for both major versions, sharing Wyoming framing. Keep Python
+releases as the reference. Measure system RAM and compressed image size
+first, then CPU and end-to-end latency. Keep model quality and GPU placement
+as acceptance checks. Go was a comparison probe only.
+
+## Native inference memory
+
+[Replay harness](benchmarks/native/README.md), RTX 3050, p2, ORT 1.32.0.
+Median of three fresh processes per host, 175 sentence runs per trial.
+
+| Host | Resident MiB | Peak MiB |
+| --- | ---: | ---: |
+| Python | 1255.3 | 1428.3 |
+| Go | 1224.5 | 1399.6 |
+| Rust | 1223.3 | 1398.8 |
+
+Rust saved 32 MiB (2.5%) in this experiment. Both native clients called the
+same C adapter on five recorded feeds. Python also generated the feeds via
+phonemization. No client served TCP. Native output was finite and non-silent.
+Profiles showed both TensorRT partitions, a scalar copy and CUDA Range,
+with no CPU kernels. Engine hashes stayed unchanged. Repeat with complete
+servers before drawing conclusions about speech quality or request latency.
+
+Compressing interpreter, standard library, NumPy and other package files
+in separate zstd level 9 streams gave about 72 MB for GLaDOS and 39 MB for
+Whisper. This estimate excludes GPU libraries, native ORT and eSpeak.
+Some assets must remain and native executables add bytes. Measure the
+finished images to determine actual savings.
 
 ## GLaDOS 2.3.0
 
@@ -56,18 +80,10 @@ CPU dropped 22% on this clip. The p99 results varied. Repeat on multilingual
 models, language switches, initial prompts, silence and long contexts
 before shipping anything. This experiment changed neither release.
 
-## When to reconsider
+## Major-version checks
 
-For a future native prototype, start with Whisper. Put one complete inference
-window behind a narrow interface to the [TensorRT C++ API](https://docs.nvidia.com/deeplearning/tensorrt/latest/inference-library/c-api-docs.html).
-Keep GPU buffers and the token loop on the same side of the interface.
-I would try [Rust FFI](https://doc.rust-lang.org/nomicon/ffi.html) first for
-explicit ownership of buffers and events. [Go with cgo](https://pkg.go.dev/cmd/cgo)
-is also viable with a coarse call per window. GLaDOS can retain the
-[ORT C API](https://onnxruntime.ai/docs/get-started/with-c.html) in either case.
-
-Use the same artifacts and GPU in alternating trials. Measure process CPU,
-RSS, VRAM, install size, startup and Wyoming p50/p99. Require identical ASR
-text and repeat the TTS graph, audio, concurrent-client and fallback checks.
-Only pursue a rewrite if a measured savings target still justifies maintaining
-a second implementation after the smaller Python experiments.
+Keep the [ORT C API](https://onnxruntime.ai/docs/get-started/with-c.html)
+for GLaDOS and the existing TensorRT engines for Whisper. Benchmark the same
+artifacts and GPU in alternating trials. Measure process CPU, RSS, VRAM,
+image size, startup and Wyoming p50/p99. Require identical ASR text and
+repeat the TTS graph, audio, concurrent-client and fallback checks.
