@@ -89,9 +89,13 @@ engines on both sides, RSS fell from 1,391 to 1,282 MiB and VRAM stayed at
   [Keep full TensorRT](runtime.md#lean-runtime-feasibility). ORT 1.32.0
   rejected the version compatibility option and retried without TensorRT.
   The prepared graph still needs both TensorRT partitions and CUDA Range.
-- [ ] **T3 — CPU.** Separate GPU waits, ORT thread pools, phonemization and
+- [x] **T3 — CPU.** Separate GPU waits, ORT thread pools, phonemization and
   PCM delivery costs. Check each change against idle CPU, CPU per utterance,
   first audio and completion times, including concurrent clients.
+  [Larger subsequent PCM chunks](runtime.md#pcm-chunk-size) reduced CPU per
+  request from 14.71 to 13.64 ms with one client and 14.95 to 13.91 ms with
+  two. All 30 p2 audio checks passed. Blocking GPU waits slowed first audio,
+  so CUDA and ORT scheduling remain unchanged.
 
 ## Phase 4 — Ship and measure both images
 

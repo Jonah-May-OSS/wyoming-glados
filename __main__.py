@@ -195,8 +195,7 @@ async def main() -> None:
     parser.add_argument(
         "--samples-per-chunk",
         type=int,
-        default=1024,
-        help="Number of samples per audio chunk",
+        help="Fixed samples per audio chunk (default: 1024 then 4096 per buffer)",
     )
     parser.add_argument(
         "--streaming",  # Add the streaming argument

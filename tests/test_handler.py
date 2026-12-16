@@ -112,6 +112,26 @@ def fixture_handler(mock_cli_args, mock_wyoming_info, mock_process_manager):
 # ---------------------------------------------------------------------------
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("configured", "frames"),
+    [(None, [1024, 4096, 4096, 17]), (3072, [3072, 3072, 3072, 17])],
+)
+async def test_pcm_chunk_boundaries(handler, configured, frames):
+    """Preserve all stereo frames and restart chunk sizing on each buffer."""
+    handler.cli_args.samples_per_chunk = configured
+    pcm = bytes(range(256)) * 144 + bytes(range(68))
+    for _ in range(2):
+        await _call_private_async(handler, "_write_audio", pcm, 22050, 2, 2)
+    events = [call.args[0] for call in handler.write_event.call_args_list]
+    assert [e.type for e in events] == ["audio-start"] + ["audio-chunk"] * (
+        2 * len(frames)
+    )
+    payloads = [e.payload for e in events[1:]]
+    assert [len(data) for data in payloads] == [n * 4 for n in frames] * 2
+    assert b"".join(payloads) == pcm * 2
+
+
 class TestGladosEventHandlerInit:
     """Test the GladosEventHandler initialization."""
 
