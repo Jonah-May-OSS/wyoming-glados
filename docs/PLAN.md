@@ -48,9 +48,13 @@ while separating preparation from the serving process.
   select an engine directory under the GPU, TRT and ORT timing cache. Existing
   caches rebuild once. All 404 tests passed. Two fresh RTX 3050 processes used
   p2 and retained both engine timestamps (2.25 and 2.67 s including synthesis).
-- [ ] **T2 — Prepare once.** Move model download, graph inspection, profile
+- [x] **T2 — Prepare once.** Move model download, graph inspection, profile
   discovery and engine generation into an idempotent builder. A second run
   must reuse compatible artifacts. Test incomplete and stale caches.
+  Run python -m piper_runtime.build --models-dir /data to prepare and verify
+  the voice. On glados-02 with cached timings it took 35.9 s, then 0.53 s
+  with no engine rewrites. Deleting one partition triggered a full repair.
+  All 418 tests passed, including corrupted files and mismatched targets.
 - [ ] **T3 — Serving path.** Load the artifacts without graph discovery or
   rebuilding. Verify with a read-only cache, missing artifacts and a long
   utterance that triggers the current split-and-retry path.

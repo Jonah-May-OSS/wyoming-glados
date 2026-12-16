@@ -712,6 +712,7 @@ class PiperTTSRunner:
         phonemizer: Any = None,
         phoneme_id_map: dict[str, Sequence[int]] | None = None,
         speaker: str | int | None = None,
+        build_dir: Path | None = None,
     ) -> None:
         """Load the voice, or accept injected collaborators for testing."""
         self.models_dir = Path(models_dir)
@@ -746,7 +747,7 @@ class PiperTTSRunner:
         self.length_scale = DEFAULT_LENGTH_SCALE
 
         if self.session is None:
-            self._load(use_trt=use_trt)
+            self._load(use_trt=use_trt, build_dir=build_dir)
         elif self._phoneme_id_map is None:
             raise ValueError("phoneme_id_map is required when injecting a session")
 
@@ -940,7 +941,7 @@ class PiperTTSRunner:
             _LOGGER.warning("Shape-profile setup failed (%s); continuing without", exc)
             return None
 
-    def _load(self, *, use_trt: bool) -> None:
+    def _load(self, *, use_trt: bool, build_dir: Path | None = None) -> None:
         """Create the ONNX Runtime session and load the voice config."""
         # Local: importing onnxruntime loads the CUDA libraries with it.
         # Keeping it here is what lets the tests drive this class with an
@@ -965,7 +966,10 @@ class PiperTTSRunner:
         self.length_scale = float(inference.get("length_scale", DEFAULT_LENGTH_SCALE))
 
         cache_dir = self.models_dir
-        if use_trt:
+        if build_dir is not None:
+            cache_dir = build_dir
+            cache_dir.mkdir()
+        elif use_trt:
             try:
                 cache_dir = engine_cache_dir(self.models_dir, self.model_path)
             except (
@@ -981,7 +985,7 @@ class PiperTTSRunner:
                 self._private_cache = tempfile.TemporaryDirectory(prefix="glados-trt-")
                 cache_dir = Path(self._private_cache.name) / "engines"
             cache_dir.mkdir(parents=True, exist_ok=True)
-        timing_dir = cache_dir.parent
+        timing_dir = cache_dir.parent if build_dir is None else build_dir.parent.parent
 
         def open_session(profiles: dict[str, str] | None) -> Any:
             return ort.InferenceSession(
