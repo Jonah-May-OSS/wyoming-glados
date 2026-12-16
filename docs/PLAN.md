@@ -118,7 +118,22 @@ first audio and the cuDNN fallback when packaging.
   reused engines, then served all four prompts on rollback. On glados-02 a
   clean PVC built both engines, the read-only server selected p2 and a pod
   restart reused the manifest. All 30 Compose transcripts matched.
-- [ ] **T3 — Release checks.** Publish matching tags through CI after approval.
+- [x] **T3 — Release checks.** Publish matching tags through CI after approval.
   Compare image size, pull time, startup and all Phase 1 metrics with the
   baseline, including the cost of the first builder pull. Document deployment
   and rollback before closing the phase.
+  [2.3.0 release measurements](release-2.3.0.md) on glados-02 show a
+  1.45 GB amd64 server (down 55%) sharing every layer with the 3.16 GB
+  builder. All 30 transcripts matched. Cached RSS fell from 1,398 to 1,269
+  MiB. Completion improved, with some variation in first audio.
+
+### Close recap
+
+Phase 4 closed after [#688](https://github.com/Jonah-May-OSS/wyoming-glados/pull/688)
+and the [2.3.0 publication](https://github.com/Jonah-May-OSS/wyoming-glados/actions/runs/49830560119)
+passed. The dGPU builder and server shipped for amd64 and arm64. The isolated
+RTX 3050 deployment passed cache reuse and all 30 transcript checks.
+Compose rollback passed on the RTX 4080.
+The JetPack retry published the arm64 manifest for `2.3.0-igpu` (3.71 GB
+compressed). Jetson hardware validation remains open. The [Rust evaluation](language-evaluation.md)
+informs 3.0.0. Keep 2.3.0 as the Python reference.
