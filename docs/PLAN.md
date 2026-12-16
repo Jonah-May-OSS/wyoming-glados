@@ -64,19 +64,38 @@ while separating preparation from the serving process.
   manifest failed before startup. A 243-phoneme piece at 3x length split and
   retried successfully on TensorRT. All 422 tests, Ruff and ty passed.
 
+### Close recap
+
+Phase 2 closed after [#686](https://github.com/Jonah-May-OSS/wyoming-glados/pull/686)
+passed hosted and GPU CI. On glados-02, preparing p2 separately took 68.8 s.
+Compared with 2.2.0 building at startup, the prepared server retained 1,282
+instead of 2,777 MiB RSS and 780 instead of 1,088 MiB VRAM. With cached
+engines on both sides, RSS fell from 1,391 to 1,282 MiB and VRAM stayed at
+780 MiB. Median completion changed by under 0.2 ms on all four prompts.
+
 ## Phase 3 — Reduce runtime libraries and CPU
 
-- [ ] **T1 — Dependency budget.** Measure loaded libraries and installed size.
+- [x] **T1 — Dependency budget.** Measure loaded libraries and installed size.
   GLaDOS is already torch-free. Its ORT TensorRT provider links to TensorRT 10
   and uses CUDA for parts of the graph. Check the actual dependencies before
   removing any libraries or changing runtime bindings.
-- [ ] **T2 — Lean runtime feasibility.** Test version-compatible engines only
+  The [library census](runtime.md) found 1,814 MiB of TensorRT builder
+  resources absent from the prepared server's mappings. All 30 audio checks
+  passed with those files withheld. Retain CUDA and the TensorRT parser.
+- [x] **T2 — Lean runtime feasibility.** Test version-compatible engines only
   where the graph permits it. Keep a working fallback for unsupported nodes.
   Require the Phase 1 checks, no unexpected provider fallback and measured
   resource savings before switching the default.
-- [ ] **T3 — CPU.** Separate GPU waits, ORT thread pools, phonemization and
+  [Keep full TensorRT](runtime.md#lean-runtime-feasibility). ORT 1.32.0
+  rejected the version compatibility option and retried without TensorRT.
+  The prepared graph still needs both TensorRT partitions and CUDA Range.
+- [x] **T3 — CPU.** Separate GPU waits, ORT thread pools, phonemization and
   PCM delivery costs. Check each change against idle CPU, CPU per utterance,
   first audio and completion times, including concurrent clients.
+  [Larger subsequent PCM chunks](runtime.md#pcm-chunk-size) reduced CPU per
+  request from 14.71 to 13.64 ms with one client and 14.95 to 13.91 ms with
+  two. All 30 p2 audio checks passed. Blocking GPU waits slowed first audio,
+  so CUDA and ORT scheduling remain unchanged.
 
 ## Phase 4 — Ship and measure both images
 

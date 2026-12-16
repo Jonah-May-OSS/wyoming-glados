@@ -143,15 +143,19 @@ class GladosEventHandler(AsyncEventHandler):
             )
             self.audio_started = True
 
-        samples_per_chunk = max(
-            1,
-            int(getattr(self.cli_args, "samples_per_chunk", 1024)),
-        )
+        # Each buffer already contains synthesized PCM. Keep the first write
+        # small, then amortize Wyoming framing without waiting for more audio.
+        configured = getattr(self.cli_args, "samples_per_chunk", None)
+        frame_bytes = max(1, width * channels)
+        if configured is None:
+            first, rest = 1024, 4096
+        else:
+            first = rest = max(1, int(configured))
 
-        # Keep sentence-level synthesis quality, but stream PCM in transport-sized chunks.
         chunks_sent = 0
-        bytes_per_chunk = max(1, width * channels * samples_per_chunk)
-        for offset in range(0, len(pcm), bytes_per_chunk):
+        offset = 0
+        while offset < len(pcm):
+            bytes_per_chunk = frame_bytes * (first if offset == 0 else rest)
             await self.write_event(
                 AudioChunk(
                     audio=pcm[offset : offset + bytes_per_chunk],
@@ -160,6 +164,7 @@ class GladosEventHandler(AsyncEventHandler):
                     channels=channels,
                 ).event()
             )
+            offset += bytes_per_chunk
             chunks_sent += 1
         return chunks_sent
 

@@ -139,6 +139,10 @@ The server warms the voice before it starts listening.
 
 ## Usage
 
+The server sends up to 1,024 samples in the first Wyoming audio chunk of
+each synthesized buffer, then up to 4,096 per chunk to reduce framing overhead.
+Use `--samples-per-chunk 1024` for the previous fixed chunk size.
+
 ### Prepare engines separately
 
 From a source checkout with GPU dependencies installed, run the builder and
