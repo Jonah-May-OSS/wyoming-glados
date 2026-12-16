@@ -23,11 +23,14 @@ release after measuring both slim servers. Jetson work is deferred.
   All 30 p2 samples passed the [audio and transcript checks](baseline.md#quality).
   Streaming preserved sentence order. The long prompt ranged from 11.54 to
   11.97 seconds across six runs, with no full-scale samples.
-- [ ] **T3 — Execution providers.** Profile one synthesis per prompt, record
+- [x] **T3 — Execution providers.** Profile one synthesis per prompt, record
   which subgraphs require CUDA or CPU and which run in TensorRT, and measure
   host/device transfers. Check cold and cached builds produce the same
   partitioning. Include dynamic lengths, scales and multi-speaker inputs.
   Keep FP32 unless the quality and latency checks support a change.
+  [Cold and cached traces](baseline.md#graph-partitioning) matched. Each
+  sentence used two TensorRT engines, one 8-byte copy to the host and one
+  CUDA Range operation. No graph operator ran on the CPU provider.
 
 ## Phase 2 — Separate preparation from serving
 

@@ -73,3 +73,29 @@ accepting changes that could affect timbre or prosody.
 | Numbers | 4.96 to 5.41 |
 | Two sentences | 3.29 to 3.41 |
 | Long | 11.54 to 11.97 |
+
+## Graph partitioning
+
+On glados-02, enable `SessionOptions.enable_profiling` on the final ORT
+session, run the four timing prompts through `PiperTTSRunner.run_tts_stream`
+and read `session.end_profiling()`. Compare Node events with a provider in
+their args. Use an empty engine directory first, then reopen the same voice
+with its saved profiles. Exclude the temporary profile-discovery sessions.
+
+Both traces contained five sentence executions, each with the same four
+events in order. The model accepted dynamic phoneme IDs, input length, three
+float scales and the p2 speaker ID.
+
+| Operation | Provider | Calls per trace |
+| --- | --- | ---: |
+| First fused engine | TensorRT | 5 |
+| MemcpyToHost of a scalar int64 | TensorRT | 5 |
+| Range | CUDA | 5 |
+| Second fused engine | TensorRT | 5 |
+
+The only explicit inter-engine copy was 8 bytes per sentence (40 bytes per
+trace). This excludes input feeds and returning the finished waveform to
+Python. No CPU provider kernels appeared. TensorRT rejected the float scales
+as a shape input while parsing Range. Any direct engine path must preserve
+the dynamic range and scales, including the voice's stochastic duration.
+Simply dropping CUDA would remove a required operation.
