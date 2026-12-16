@@ -164,3 +164,11 @@ informs 3.0.0. Keep 2.3.0 as the Python reference.
   The three amd64 images passed Python file scans. The final pair served
   from a read-only cache. All 23 Rust tests and 144 offline dataset tests
   passed. Only offline training, export and their checks use Python.
+
+### Close recap
+
+Phase 5 closed on 2026-12-16 after the [3.0.0 release](https://github.com/Jonah-May-OSS/wyoming-glados/releases/tag/3.0.0)
+from `32efbdf`. Both images were published for amd64 and arm64. The
+[published amd64 server](rust-validation.md#published-300-images) passed
+ten speech checks and concurrent clients. Its compressed size fell from
+1,446 to 280 MB. The 2.3.0 pair remains available for rollback.

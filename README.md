@@ -1,27 +1,36 @@
 # Wyoming GLaDOS
 
 Serve the GLaDOS VITS voice to Home Assistant over the
-[Wyoming protocol](https://github.com/rhasspy/wyoming). The 3.0 development
-branch uses Rust for text processing, synthesis scheduling, Wyoming and engine
+[Wyoming protocol](https://github.com/rhasspy/wyoming). [Version 3.0.0](https://github.com/Jonah-May-OSS/wyoming-glados/releases/tag/3.0.0)
+uses Rust for text processing, synthesis scheduling, Wyoming and engine
 preparation. It calls eSpeak NG for phonemes and TensorRT for GPU inference.
 Only the builder uses the ONNX Runtime C API. Neither container needs Python.
 
 On an RTX 3050 the native server used 541 MiB of RSS, down from 1,287 MiB
 with 2.3.0. All 30 plain and streamed recordings matched byte for byte.
+The amd64 server download fell from 1,446 to 280 MB. Pulling both images
+on a new node requires 3.08 GB after accounting for shared layers.
 See the [validation results](docs/rust-validation.md) for latency and limitations.
 
-## Run the development build
+## Run GLaDOS 3.0.0
 
 Use a CUDA 13 capable NVIDIA GPU, a compatible driver, Docker Compose and the
 NVIDIA Container Toolkit. Run these commands from the checkout root.
 
 ```sh
-docker compose -f docker/docker-compose-github.yaml up --build -d
-docker compose -f docker/docker-compose-github.yaml logs -f
+docker compose -f docker/docker-compose.yaml pull
+docker compose -f docker/docker-compose.yaml up -d
+docker compose -f docker/docker-compose.yaml logs -f
 ```
 
-The first start downloads and verifies the voice, then builds two FP32
-engines. The server opens the models volume read-only, checks the manifest
+Compose starts `3.0.0-builder` first. It downloads and verifies the published
+voice and builds two FP32 engines. Only after it exits successfully does
+Compose start `3.0.0`, the Wyoming server. Kubernetes uses the same builder
+as an initContainer. If you already have local voice files, follow the
+[local migration steps](docs/deployment.md#migrating-a-single-container-installation)
+**before starting the builder** to preserve them.
+
+The server opens the models volume read-only, checks the manifest
 and warms up before listening on TCP port 10201. Mount only trusted engine
 files. Checksums detect changes but do not authenticate the builder.
 
@@ -34,20 +43,23 @@ use [the preview script](dataset_tools/serve_glados.sh) to bypass downloads.
 
 ## Stable deployment and rollback
 
-The [published Compose file](docker/docker-compose.yaml) and Kubernetes
-example stay pinned to 2.3.0. Stop the development pair and start the
-published pair with the same model directory to roll back.
+The [Compose file](docker/docker-compose.yaml) and [Kubernetes example](examples/glados.yaml)
+pin the builder and server together. Back up the model directory before upgrading.
+To roll back to the Python pair with the same GPU and voice, run
 
 ```sh
-docker compose -f docker/docker-compose-github.yaml down
-docker compose -f docker/docker-compose.yaml up -d
+docker compose -f docker/docker-compose.yaml down
+GLADOS_VERSION=2.3.0 docker compose -f docker/docker-compose.yaml up -d
 ```
 
-See the [2.3.0 deployment guide](docs/deployment.md). JetPack 6 users should
+See the [deployment guide](docs/deployment.md). JetPack 6 users should
 stay on [2.3.0-igpu](docker/docker-compose-igpu.yaml). No native JetPack 6
 image is published.
 
 ## Development checks
+
+To build from source, run `docker compose -f docker/docker-compose-github.yaml up --build -d`.
+Stop the published pair first if it uses the same directory or port.
 
 ```sh
 docker buildx build -f docker/Dockerfile --target tests --output type=cacheonly .

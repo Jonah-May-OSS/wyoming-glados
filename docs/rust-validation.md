@@ -41,3 +41,23 @@ content with zstd level 3. The [published 2.3.0 images](release-2.3.0.md)
 used level 19. Compare registry sizes only after matching compression.
 These checks cover the released four-speaker graph. Other ONNX topologies,
 arm64 GPUs and JetPack hardware are unverified.
+
+## Published 3.0.0 images
+
+The [publication workflow](https://github.com/Jonah-May-OSS/wyoming-glados/actions/runs/49881937835)
+shipped revision `c5fab1e` with sha2 0.11.3, flexbuffers 26.12.11 and
+wyoming-wire at `8af3591`. These are compressed layer bytes from Docker
+Hub. The pair counts shared layers once per digest.
+
+| Architecture | Server | Builder | Pair |
+| --- | ---: | ---: | ---: |
+| amd64 | 279,932,693 | 3,076,434,435 | 3,077,495,784 |
+| arm64 | 477,681,320 | 3,632,452,386 | 3,633,438,019 |
+
+Compared with 2.3.0 on amd64, the server download fell 80.6% and the pair
+fell 2.5%. The locally built pair from the same source tree passed all 24
+Rust tests, fresh voice preparation, read-only reuse and speech checks on
+the RTX 4080. The pulled amd64 server reported 3.0.0 and the expected image
+revision. It served five prompts in both modes with no clipping and passed
+the two-client check on that cache. arm64 verification covers publication
+and image checks only.
