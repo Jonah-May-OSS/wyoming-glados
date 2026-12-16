@@ -30,3 +30,21 @@ files and their eight symlinks before starting an unprivileged prepared server.
 TensorRT remained first, p2 loaded in about 2 s and 30/30 audio format and
 streaming checks passed. Exclude these files only from a prepared server
 image. The builder still needs them. Verify compressed size in Phase 4.
+
+## Lean runtime feasibility
+
+The 1.32.0 amd64 TensorRT provider references the builder, parser, refitter
+and runtime entry points. It links directly to libnvinfer.so.10. Its option
+strings include `trt_engine_hw_compatible` (GPU architecture compatibility)
+but no version compatibility or lean runtime selection.
+
+On the published voice, pass `{"trt_version_compatible": True}` to the
+TensorRT provider in `onnxruntime.InferenceSession` with CUDA second.
+The binding reported `Invalid TensorRT EP option: trt_version_compatible`
+and attempted a CUDA/CPU retry. Disabling CPU fallback exposed the retry
+as a session error. No version-compatible engines were produced by this
+probe. A lean wheel cannot satisfy the provider's full library dependency.
+
+Keep the existing provider stack. A direct TensorRT runner would also have
+to reproduce dynamic Range, scales, speaker selection and split retries.
+Require fresh graph, audio and resource comparisons before changing it.

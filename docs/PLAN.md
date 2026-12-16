@@ -82,10 +82,13 @@ engines on both sides, RSS fell from 1,391 to 1,282 MiB and VRAM stayed at
   The [library census](runtime.md) found 1,814 MiB of TensorRT builder
   resources absent from the prepared server's mappings. All 30 audio checks
   passed with those files withheld. Retain CUDA and the TensorRT parser.
-- [ ] **T2 — Lean runtime feasibility.** Test version-compatible engines only
+- [x] **T2 — Lean runtime feasibility.** Test version-compatible engines only
   where the graph permits it. Keep a working fallback for unsupported nodes.
   Require the Phase 1 checks, no unexpected provider fallback and measured
   resource savings before switching the default.
+  [Keep full TensorRT](runtime.md#lean-runtime-feasibility). ORT 1.32.0
+  rejected the version compatibility option and retried without TensorRT.
+  The prepared graph still needs both TensorRT partitions and CUDA Range.
 - [ ] **T3 — CPU.** Separate GPU waits, ORT thread pools, phonemization and
   PCM delivery costs. Check each change against idle CPU, CPU per utterance,
   first audio and completion times, including concurrent clients.
