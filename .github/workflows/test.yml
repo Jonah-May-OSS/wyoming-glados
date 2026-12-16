@@ -3,15 +3,18 @@ permissions:
   contents: read
 on:
   pull_request:
+    types: [opened, synchronize, reopened, closed]
     branches: [main]
   workflow_dispatch:
 
+# Closing or merging a PR enters the same group and skips all work.
 concurrency:
   group: native-checks-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   native:
+    if: github.event.action != 'closed'
     name: Native tests and image checks (${{ matrix.arch }})
     strategy:
       fail-fast: false
