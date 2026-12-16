@@ -116,11 +116,10 @@ server announces itself.
 
 ### Two caches, and why the second one matters more
 
-Engines are cached per model, keyed by a content hash of the weights, so a
-retrain always misses. The **timing** cache is different: it records how fast
-each candidate kernel ran on this GPU, which is a property of the hardware
-rather than the weights, so it survives a re-export. Keeping it out of the
-per-model directory is worth more than any builder setting:
+Engine caches include the weights, voice configuration, profile bounds,
+precision and builder optimization level. Timing data is shared by voices
+using the same GPU model, compute capability, TensorRT version and ONNX
+Runtime version. The new layout requires one rebuild after upgrading.
 
 | engine build | |
 | --- | --- |
@@ -136,10 +135,27 @@ measurable latency gain, and level 0 saves less than a second of build for
 maximum decoder frames does not help either — 1024 or 2048 frames both built
 *slower* than 4096 — so the range stays wide.
 
-Warmup still runs on a background thread, so the server accepts connections
-immediately rather than appearing unavailable to Home Assistant.
+The server warms the voice before it starts listening.
 
 ## Usage
+
+### Prepare engines separately
+
+From a source checkout with GPU dependencies installed, run the builder and
+server on the same GPU with the same voice and models directory.
+
+```sh
+python -m piper_runtime.build --models-dir /data
+python __main__.py --models-dir /data --prepared-only --streaming --uri tcp://0.0.0.0:10201
+```
+
+The builder needs write access. It checks the voice files, discovers profiles
+and records hashes for each engine and profile. It reuses a verified set on
+later runs. Give the server a read-only mount of the prepared directory.
+Prepared mode skips downloads and profile discovery, and fails before
+listening if verification or warmup fails. Rerun the builder after a voice,
+GPU or runtime change. Without `--prepared-only` the server still handles
+downloads and builds at startup.
 
 ### Pre-requisites
 1. Install and configure Docker

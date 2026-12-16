@@ -61,6 +61,7 @@ from typing import Any, Protocol
 
 import numpy as np
 
+from .artifacts import is_prepared
 from .normalize import normalize_text
 
 _LOGGER = logging.getLogger(__name__)
@@ -713,8 +714,13 @@ class PiperTTSRunner:
         phoneme_id_map: dict[str, Sequence[int]] | None = None,
         speaker: str | int | None = None,
         build_dir: Path | None = None,
+        prepared_only: bool = False,
     ) -> None:
         """Load the voice, or accept injected collaborators for testing."""
+        if prepared_only and (
+            not use_trt or build_dir is not None or session is not None
+        ):
+            raise ValueError("Prepared serving requires a cached TensorRT session")
         self.models_dir = Path(models_dir)
         self.voice_name = voice_name
         self.model_path = self.models_dir / f"{voice_name}.onnx"
@@ -747,7 +753,9 @@ class PiperTTSRunner:
         self.length_scale = DEFAULT_LENGTH_SCALE
 
         if self.session is None:
-            self._load(use_trt=use_trt, build_dir=build_dir)
+            self._load(
+                use_trt=use_trt, build_dir=build_dir, prepared_only=prepared_only
+            )
         elif self._phoneme_id_map is None:
             raise ValueError("phoneme_id_map is required when injecting a session")
 
@@ -941,13 +949,31 @@ class PiperTTSRunner:
             _LOGGER.warning("Shape-profile setup failed (%s); continuing without", exc)
             return None
 
-    def _load(self, *, use_trt: bool, build_dir: Path | None = None) -> None:
-        """Create the ONNX Runtime session and load the voice config."""
-        # Local: importing onnxruntime loads the CUDA libraries with it.
-        # Keeping it here is what lets the tests drive this class with an
-        # injected session and no GPU stack present.
+    def _prepared_session(self) -> Any:
+        """Validate artifacts before ORT can touch the engine cache."""
         import onnxruntime as ort
 
+        directory = engine_cache_dir(self.models_dir, self.model_path)
+        profiles = load_saved_profiles(directory)
+        if not profiles or not is_prepared(directory):
+            raise RuntimeError(
+                f"Missing or invalid prepared engines at {directory}. "
+                "Run python -m piper_runtime.build on the serving GPU."
+            )
+        session = ort.InferenceSession(
+            str(self.model_path),
+            providers=build_providers(
+                directory, timing_cache_dir=directory.parent, profiles=profiles
+            ),
+        )
+        if "TensorrtExecutionProvider" not in session.get_providers():
+            raise RuntimeError("Prepared voice requires the TensorRT provider")
+        return session
+
+    def _load(
+        self, *, use_trt: bool, build_dir: Path | None, prepared_only: bool
+    ) -> None:
+        """Create the ONNX Runtime session and load the voice config."""
         if not self.model_path.exists():
             raise FileNotFoundError(f"Voice model not found: {self.model_path}")
 
@@ -964,6 +990,36 @@ class PiperTTSRunner:
         self.noise_scale = float(inference.get("noise_scale", DEFAULT_NOISE_SCALE))
         self.noise_w = float(inference.get("noise_w", DEFAULT_NOISE_W))
         self.length_scale = float(inference.get("length_scale", DEFAULT_LENGTH_SCALE))
+
+        session = (
+            self._prepared_session()
+            if prepared_only
+            else self._open_or_build(use_trt, build_dir)
+        )
+        self.session = session
+        _LOGGER.info("Piper voice loaded, providers: %s", session.get_providers())
+        # By default ORT answers any TensorRT run failure by rebuilding the
+        # session on the CUDA provider - permanently, and about 6x slower
+        # (measured 14 -> 85 ms for a 510-id sentence). One utterance whose
+        # decoder length overruns PROFILE_FRAMES would cost every later
+        # request that. Strict mode makes the run raise instead, with the
+        # TensorRT session left intact; _synthesize_piece splits and retries.
+        self._strict_trt = (
+            "TensorrtExecutionProvider" in session.get_providers()
+            and hasattr(session, "disable_fallback")
+        )
+        if self._strict_trt:
+            session.disable_fallback()
+
+        if self._phonemizer is None:
+            self._phonemizer = _espeak_phonemizer_class()()
+
+    def _open_or_build(self, use_trt: bool, build_dir: Path | None) -> Any:
+        """Discover profiles and build engines for the builder or legacy server."""
+        # Local: importing onnxruntime loads the CUDA libraries with it.
+        # Keeping it here is what lets the tests drive this class with an
+        # injected session and no GPU stack present.
+        import onnxruntime as ort
 
         cache_dir = self.models_dir
         if build_dir is not None:
@@ -1021,23 +1077,7 @@ class PiperTTSRunner:
             session = open_session(profiles)
             if profiles:
                 save_profiles(cache_dir, profiles)
-        self.session = session
-        _LOGGER.info("Piper voice loaded, providers: %s", session.get_providers())
-        # By default ORT answers any TensorRT run failure by rebuilding the
-        # session on the CUDA provider - permanently, and about 6x slower
-        # (measured 14 -> 85 ms for a 510-id sentence). One utterance whose
-        # decoder length overruns PROFILE_FRAMES would cost every later
-        # request that. Strict mode makes the run raise instead, with the
-        # TensorRT session left intact; _synthesize_piece splits and retries.
-        self._strict_trt = (
-            "TensorrtExecutionProvider" in session.get_providers()
-            and hasattr(session, "disable_fallback")
-        )
-        if self._strict_trt:
-            session.disable_fallback()
-
-        if self._phonemizer is None:
-            self._phonemizer = _espeak_phonemizer_class()()
+        return session
 
     def phonemize(self, text: str) -> list[list[str]]:
         """Split text into sentences of phonemes.
@@ -1192,8 +1232,11 @@ class PiperTTSRunner:
                 len(phonemes),
                 exc_info=True,
             )
+            enable_fallback = getattr(self.session, "enable_fallback", None)
+            if not callable(enable_fallback):
+                raise
+            enable_fallback()
             self._strict_trt = False
-            self.session.enable_fallback()  # ty: ignore[missing-attribute]
             return [self.synthesize_ids(self.to_ids(phonemes), alpha)]
 
     def _synthesize_halving(

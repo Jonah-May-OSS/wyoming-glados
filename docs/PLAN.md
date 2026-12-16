@@ -55,9 +55,13 @@ while separating preparation from the serving process.
   the voice. On glados-02 with cached timings it took 35.9 s, then 0.53 s
   with no engine rewrites. Deleting one partition triggered a full repair.
   All 418 tests passed, including corrupted files and mismatched targets.
-- [ ] **T3 — Serving path.** Load the artifacts without graph discovery or
+- [x] **T3 — Serving path.** Load the artifacts without graph discovery or
   rebuilding. Verify with a read-only cache, missing artifacts and a long
   utterance that triggers the current split-and-retry path.
+  The --prepared-only server started in 2.15 s as an unprivileged user and
+  served all ten prompts/modes without modifying the read-only cache. A missing
+  manifest failed before startup. A 243-phoneme piece at 3x length split and
+  retried successfully on TensorRT. All 420 tests, Ruff and ty passed.
 
 ## Phase 3 — Reduce runtime libraries and CPU
 

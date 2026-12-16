@@ -427,3 +427,21 @@ async def test_advertised_program_version_is_the_packaged_version(monkeypatch):
 
     expected = (ROOT / "VERSION").read_text(encoding="utf-8").strip()
     assert captured["tts"][0].version == expected
+
+
+@pytest.mark.asyncio
+async def test_prepared_server_skips_download_and_requires_warmup(
+    monkeypatch, tmp_path
+):
+    monkeypatch.setattr(
+        sys, "argv", ["prog", "--prepared-only", "--models-dir", str(tmp_path)]
+    )
+    server = _stub_serving(monkeypatch)
+    mainmod.PiperTTSRunner.return_value.warmup.side_effect = RuntimeError(
+        "broken engine"
+    )
+    with pytest.raises(RuntimeError, match="broken engine"):
+        await mainmod.main()
+    mainmod.subprocess.run.assert_not_called()
+    assert mainmod.PiperTTSRunner.call_args.kwargs["prepared_only"] is True
+    server.run.assert_not_called()

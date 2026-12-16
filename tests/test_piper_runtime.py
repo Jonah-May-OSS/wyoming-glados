@@ -1016,6 +1016,22 @@ class TestLoadWithSavedProfiles:
     def _load(self, tmp_path):
         return PiperTTSRunner(tmp_path, voice_name="voice", phonemizer=FakePhonemizer())
 
+    def test_prepared_only_fails_before_opening_an_incomplete_cache(
+        self, tmp_path, monkeypatch
+    ):
+        cache_dir, opened, probes, _ = self._setup(tmp_path, monkeypatch)
+        cache_dir.mkdir(parents=True)
+        save_profiles(cache_dir, PROFILES)
+        with pytest.raises(RuntimeError, match="piper_runtime.build"):
+            PiperTTSRunner(
+                tmp_path,
+                voice_name="voice",
+                phonemizer=FakePhonemizer(),
+                prepared_only=True,
+            )
+        assert opened == probes == []
+        assert load_saved_profiles(cache_dir) == PROFILES
+
     def test_first_start_discovers_and_saves(self, tmp_path, monkeypatch):
         cache_dir, opened, probes, discovered = self._setup(tmp_path, monkeypatch)
 
