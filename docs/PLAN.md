@@ -111,9 +111,13 @@ first audio and the cuDNN fallback when packaging.
   Builder and runtime share GPU layers. The amd64 server loaded prepared p2
   with ONNX, TensorRT builder resources and [three cuDNN libraries](runtime.md#cudnn-fallback-checks)
   removed. All 30 RTX 4080 captures passed, as did forced CUDA on both GPUs.
-- [ ] **T2 — Deployment.** Exercise Compose and an isolated k3s initContainer
+- [x] **T2 — Deployment.** Exercise Compose and an isolated k3s initContainer
   with the same GPU and shared volume. Verify clean builds, cache reuse and
   upgrades. Keep model and speaker selection consistent across containers.
+  [Compose and k3s](deployment.md) passed. The RTX 4080 upgraded from 2.2.0,
+  reused engines, then served all four prompts on rollback. On glados-02 a
+  clean PVC built both engines, the read-only server selected p2 and a pod
+  restart reused the manifest. All 30 Compose transcripts matched.
 - [ ] **T3 — Release checks.** Publish matching tags through CI after approval.
   Compare image size, pull time, startup and all Phase 1 metrics with the
   baseline, including the cost of the first builder pull. Document deployment

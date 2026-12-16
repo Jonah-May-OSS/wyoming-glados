@@ -171,33 +171,20 @@ downloads and builds at startup.
 2. Install and configure the [Nvidia Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/latest/install-guide.html)
 
 ### Docker Compose (recommended)
-For AMD64/ARM64 with discrete GPUs:
-```yaml
-version: "3"
-services:
-  wyoming-glados:
-    image: captnspdr/wyoming-glados:latest
-    container_name: wyoming-glados
-    ports:
-      - 10201:10201
-    volumes:
-      - ./models:/usr/src/models:rw
-    environment:
-      - STREAMING=true
-      - DEBUG=false
-      # Optional. The GLaDOS voice already defaults to p2, the expressive
-      # Portal 2 speaker; set this only to pick a different one. Ignored by
-      # single-speaker voices.
-      - SPEAKER=p2
-    restart: unless-stopped
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]
+For AMD64 and ARM64 with discrete GPUs, **2.3.0 requires a preparation step**.
+An existing single-container deployment must be updated before pulling the
+new server. Pin 2.2.0 until you can migrate. The [Compose file](docker/docker-compose.yaml)
+runs the matching builder first and mounts the same directory read-only for
+serving. From the repository root, run
+
+```sh
+docker compose -f docker/docker-compose.yaml up -d
 ```
+
+For source builds, use `docker/docker-compose-github.yaml` and add `--build`.
+The default download manages the published voice. For custom voices, read
+the [deployment and rollback instructions](docs/deployment.md) before starting.
+An [initContainer example](examples/glados.yaml) is available for Kubernetes.
 
 #### Which image does a Jetson need?
 
@@ -234,30 +221,6 @@ services:
       - SPEAKER=p2
     restart: unless-stopped
 ```
-
-
-### Docker (Latest tag on Docker Hub)
-1. Clone this repository
-2. Browse to the repository docker folder
-3. Run the following command based on your platform:
-   
-For AMD64/ARM64 with dGPU:
-
-```bash
-docker run \
-  --gpus all \                                # expose all NVIDIA GPUs
-  --name wyoming-glados \                     # give the container a name
-  -d \                                        # run in detached mode
-  -v "$(pwd)/models":/usr/src/models:rw \     # set directory to download model files to so they persist for easy container updates
-  -p 10201:10201 \                            # map port 10201 → 10201
-  -e STREAMING=true \                         # Enable partial streaming
-  captnspdr/wyoming-glados:latest
-```
-
-### Docker (Latest GitHub commit, AMD64/ARM64 with dGPU)
-1. Clone this repository
-2. Browse to the repository docker folder
-3. Run ``docker compose -f docker-compose-github.yaml up -d``
 
 
 ## Connecting to Home Assistant

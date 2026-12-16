@@ -1,20 +1,36 @@
-version: "3"
+x-gpu: &gpu
+  resources:
+    reservations:
+      devices:
+        - driver: nvidia
+          device_ids: ["${GPU_ID:-0}"]
+          capabilities: [gpu]
+
+x-voice: &voice
+  VOICE_NAME: "${VOICE_NAME:-glados}"
+  SPEAKER: "${SPEAKER:-}"
+
 services:
-  wyoming-glados:
-    image: captnspdr/wyoming-glados:latest
-    container_name: wyoming-glados
-    ports:
-      - 10201:10201
+  engine-builder:
+    image: captnspdr/wyoming-glados:${GLADOS_VERSION:-2.3.0}-builder
+    environment: *voice
     volumes:
-      - ./models:/usr/src/models:rw
+      - "${GLADOS_MODELS:-./models}:/usr/src/models"
+    deploy: *gpu
+    restart: "no"
+
+  wyoming-glados:
+    image: captnspdr/wyoming-glados:${GLADOS_VERSION:-2.3.0}
+    depends_on:
+      engine-builder:
+        condition: service_completed_successfully
+    ports:
+      - "${GLADOS_PORT:-10201}:10201"
+    volumes:
+      - "${GLADOS_MODELS:-./models}:/usr/src/models:ro"
     environment:
-      - STREAMING=true
-      - DEBUG=false
+      <<: *voice
+      STREAMING: "true"
+      DEBUG: "false"
+    deploy: *gpu
     restart: unless-stopped
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]

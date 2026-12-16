@@ -21,7 +21,11 @@ _LOGGER = logging.getLogger(__name__)
 
 
 def prepare(
-    models_dir: Path, voice_name: str = "glados", *, local: bool = False
+    models_dir: Path,
+    voice_name: str = "glados",
+    *,
+    local: bool = False,
+    speaker: str | None = None,
 ) -> Path:
     """Fetch the voice and publish complete, verified engines for this target."""
     if (
@@ -41,7 +45,9 @@ def prepare(
     dest.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.TemporaryDirectory(dir=dest.parent, prefix=".build-") as tmp:
         stage = Path(tmp) / "engines"
-        runner = PiperTTSRunner(models_dir, voice_name, build_dir=stage)
+        runner = PiperTTSRunner(
+            models_dir, voice_name, speaker=speaker, build_dir=stage
+        )
         if (
             runner.session is None
             or "TensorrtExecutionProvider" not in runner.session.get_providers()
@@ -80,6 +86,7 @@ def main() -> None:
         default=os.environ.get("MODELS_DIR", "/usr/src/models"),
     )
     parser.add_argument("--voice-name", default=os.environ.get("VOICE_NAME", "glados"))
+    parser.add_argument("--speaker", default=os.environ.get("SPEAKER") or None)
     parser.add_argument(
         "--local",
         action="store_true",
@@ -87,7 +94,7 @@ def main() -> None:
     )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
-    prepare(args.models_dir, args.voice_name, local=args.local)
+    prepare(args.models_dir, args.voice_name, local=args.local, speaker=args.speaker)
 
 
 if __name__ == "__main__":

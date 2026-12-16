@@ -79,3 +79,20 @@ def test_strict_profile_rewrite_propagates_partial_failure(tmp_path, monkeypatch
     monkeypatch.setattr(Path, "replace", fail_second)
     with pytest.raises(OSError, match="disk full"):
         unify_profile_cache(tmp_path, strict=True)
+
+
+def test_builder_uses_serving_environment(tmp_path, monkeypatch):
+    """The initContainer must warm the selected voice and speaker."""
+    import sys
+    from unittest.mock import Mock
+
+    from piper_runtime import build
+
+    prepare = Mock()
+    monkeypatch.setattr(build, "prepare", prepare)
+    monkeypatch.setattr(sys, "argv", ["build", "--local"])
+    monkeypatch.setenv("MODELS_DIR", str(tmp_path))
+    monkeypatch.setenv("VOICE_NAME", "custom")
+    monkeypatch.setenv("SPEAKER", "potato")
+    build.main()
+    prepare.assert_called_once_with(tmp_path, "custom", local=True, speaker="potato")
