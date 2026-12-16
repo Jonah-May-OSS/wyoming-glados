@@ -27,8 +27,8 @@ docker compose -f docker/docker-compose.yaml logs engine-builder wyoming-glados
 ```
 
 Check the builder log for `Prepared` or `Reusing`, then verify the server
-logs `Loading verified plans`, the intended speaker ID and the listening message. A server-only restart
-reuses the mounted files. After changing the GPU or voice, stop the server
+logs `Loading verified plans`, the intended speaker ID and the listening
+message. A server-only restart reuses the mounted files. After changing the GPU or voice, stop the server
 and repeat the full Compose startup, including the builder.
 
 ## Custom voices
@@ -40,6 +40,28 @@ files. Add `command: ["--local"]` to the Compose engine-builder service or
 `args: ["--local"]` to the Kubernetes initContainer. For single-speaker
 voices remove any explicit speaker override. Keep a backup outside the mount.
 Only the released four-speaker graph has been validated with this runtime.
+
+## Migrating a single-container installation
+
+A server-only deployment tracking `latest` can restart with a
+`missing prepared cache` error. Keep the Service and existing models volume.
+Update the workload template, so the next pod also runs preparation.
+
+1. Stop the old writer and back up the volume. Check that it contains both
+   `glados_ep1700.onnx` and `glados_ep1700.onnx.json` if that is your voice.
+   Substitute your own basename below.
+2. Set `VOICE_NAME=glados_ep1700` on **both** containers. Keep the same
+   speaker selection and GPU. Omit `SPEAKER` to use the config's default.
+3. Add `captnspdr/wyoming-glados:3.0.0-builder` as an initContainer with
+   `args: ["--local"]` and the existing volume writable at `/usr/src/models`.
+   In Compose use `command: ["--local"]` under `engine-builder`. Setting the
+   voice name alone does not disable downloads.
+4. Pin the server to `captnspdr/wyoming-glados:3.0.0`. Mount the same path
+   read-only. Keep the port and probes on the server. Use `Recreate` for a
+   single-writer PVC. Update both tags together in any deployment automation.
+5. Verify the initContainer exits successfully and the server loads the
+   expected voice. Check readiness and request speech through the Service.
+   If startup fails, inspect the builder logs before changing any files.
 
 ## Kubernetes
 

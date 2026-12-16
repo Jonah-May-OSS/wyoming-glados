@@ -23,8 +23,14 @@ docker compose -f docker/docker-compose.yaml up -d
 docker compose -f docker/docker-compose.yaml logs -f
 ```
 
-The first start downloads and verifies the voice, then builds two FP32
-engines. The server opens the models volume read-only, checks the manifest
+Compose starts `3.0.0-builder` first. It downloads and verifies the published
+voice and builds two FP32 engines. Only after it exits successfully does
+Compose start `3.0.0`, the Wyoming server. Kubernetes uses the same builder
+as an initContainer. If you already have local voice files, follow the
+[local migration steps](docs/deployment.md#migrating-a-single-container-installation)
+**before starting the builder** to preserve them.
+
+The server opens the models volume read-only, checks the manifest
 and warms up before listening on TCP port 10201. Mount only trusted engine
 files. Checksums detect changes but do not authenticate the builder.
 
