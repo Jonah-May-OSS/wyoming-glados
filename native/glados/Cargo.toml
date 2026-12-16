@@ -22,5 +22,7 @@ wyoming-wire = { git = "https://github.com/Jonah-May-OSS/wyoming-whisper-trt.git
 cc = "1"
 
 [profile.release]
+# A dead synthesis thread must never leave a listening, unusable server.
+panic = "abort"
 strip = true
 lto = "thin"

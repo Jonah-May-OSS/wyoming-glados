@@ -57,7 +57,7 @@ size_t bytes(Dims d, DataType type) {
           "unexpected tensor type or rank");
   size_t n = type == DataType::kFLOAT ? 4 : 8;
   for (int i = 0; i < d.nbDims; i++) {
-    require(d.d[i] > 0 && d.d[i] <= (1 << 26) / n, "invalid tensor extent");
+    require(d.d[i] > 0 && static_cast<size_t>(d.d[i]) <= (1 << 26) / n, "invalid tensor extent");
     n *= d.d[i];
   }
   return n;

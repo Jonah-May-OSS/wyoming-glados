@@ -116,9 +116,8 @@ fn inventory(dir: &Path, dest: &Path) -> Result<(Value, [PathBuf; 2]), String> {
     for (i, plan) in plans.iter().enumerate() {
         if profiles[i] != plan.with_extension("profile")
             || !plan
-                .to_string_lossy()
-                .rsplit('/')
-                .next()
+                .file_stem()
+                .and_then(|s| s.to_str())
                 .unwrap_or("")
                 .contains(&format!("_{i}_{i}_sm"))
         {

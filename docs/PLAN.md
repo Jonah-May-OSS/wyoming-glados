@@ -153,5 +153,11 @@ informs 3.0.0. Keep 2.3.0 as the Python reference.
   On the RTX 3050, the server was ready in 1.08 s, RSS fell from 1,287 to
   541 MiB and all 30 WAVs matched. The amd64 server measured 310 MB compressed
   locally (zstd 3). The published 2.3.0 pair remains available for rollback.
-- [ ] **T3 - Compatibility.** Check additional GPU targets and voices, worker
+- [x] **T3 - Compatibility.** Check additional GPU targets and voices, worker
   failure handling, concurrency and fallback before considering a rollout.
+  [GPU checks](rust-validation.md) passed on sm86 and sm89. All four
+  speakers, two concurrent clients and the 2.3.0 rollback worked. Missing
+  cache and invalid speaker failed before bind. Release builds exit on panic.
+- [ ] **T4 - Retire the Python application.** Switch serving, preparation,
+  benchmarks and CI to Rust. Verify clean images and document how to access
+  the 2.3.0 training pipeline and legacy JetPack deployment.

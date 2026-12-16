@@ -44,6 +44,10 @@ fn initialize(
     let plans =
         cache::verified(&dir).map_err(|e| format!("{e}. Run the matching builder first."))?;
     let mut front = Front::load(&models.join(format!("{voice}.onnx.json")), speaker)?;
+    eprintln!(
+        "Loading verified plans for {voice}, speaker id {}",
+        front.speaker_id
+    );
     let mut engine = Engine::open(&plans)?;
     front.warmup(|ids, len, scales, sid| engine.infer(ids, len, scales, sid))?;
     Ok((front, engine))

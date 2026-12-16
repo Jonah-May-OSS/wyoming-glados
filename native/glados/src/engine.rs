@@ -41,7 +41,7 @@ impl Engine {
         // SAFETY: open_pair copies the slice before returning.
         let p = Self(
             NonNull::new(unsafe { open_pair(range.as_ptr(), range.len()) })
-                .ok_or_else(|| "runtime unavailable")?,
+                .ok_or("runtime unavailable")?,
         );
         for (index, path) in plans.iter().enumerate() {
             let plan = fs::read(path).map_err(|e| e.to_string())?;
