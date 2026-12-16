@@ -20,7 +20,9 @@ from .runner import (
 _LOGGER = logging.getLogger(__name__)
 
 
-def prepare(models_dir: Path, voice_name: str = "glados") -> Path:
+def prepare(
+    models_dir: Path, voice_name: str = "glados", *, local: bool = False
+) -> Path:
     """Fetch the voice and publish complete, verified engines for this target."""
     if (
         not voice_name
@@ -28,7 +30,7 @@ def prepare(models_dir: Path, voice_name: str = "glados") -> Path:
         or voice_name in {".", ".."}
     ):
         raise ValueError("Expected a voice basename")
-    if not ensure_model_exists(models_dir, DEFAULT_URL, voice_name):
+    if not local and not ensure_model_exists(models_dir, DEFAULT_URL, voice_name):
         raise RuntimeError(f"Cannot prepare voice {voice_name}")
     model = models_dir / f"{voice_name}.onnx"
     dest = engine_cache_dir(models_dir, model)
@@ -46,7 +48,7 @@ def prepare(models_dir: Path, voice_name: str = "glados") -> Path:
         ):
             raise RuntimeError("TensorRT unavailable during preparation")
         runner.warmup()
-        unify_profile_cache(stage)
+        unify_profile_cache(stage, strict=True)
         if not load_saved_profiles(stage):
             raise RuntimeError("Shape profile discovery failed")
         if engine_cache_dir(models_dir, model) != dest:
@@ -78,9 +80,14 @@ def main() -> None:
         default=os.environ.get("MODELS_DIR", "/usr/src/models"),
     )
     parser.add_argument("--voice-name", default=os.environ.get("VOICE_NAME", "glados"))
+    parser.add_argument(
+        "--local",
+        action="store_true",
+        help="Use existing voice files without contacting the release server or replacing them",
+    )
     args = parser.parse_args()
     logging.basicConfig(level=logging.INFO)
-    prepare(args.models_dir, args.voice_name)
+    prepare(args.models_dir, args.voice_name, local=args.local)
 
 
 if __name__ == "__main__":

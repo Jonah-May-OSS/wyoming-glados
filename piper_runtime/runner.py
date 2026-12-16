@@ -439,6 +439,7 @@ def engine_cache_dir(models_dir: Path, model_path: Path) -> Path:
     target = _cache_key(_engine_target())
     voice = _cache_key(
         {
+            "filename": model_path.name,
             "model": model_fingerprint(model_path),
             "config": model_fingerprint(model_path.with_suffix(".onnx.json")),
             "profiles": _profile_bounds(),
@@ -454,7 +455,7 @@ _MIN_ENGINES_TO_UNIFY = 2
 _PROFILE_CACHE_FILE = re.compile(r"^(?P<graph>.+)_\d+_\d+_(?P<arch>sm\d+)\.profile$")
 
 
-def unify_profile_cache(cache_dir: Path) -> int:
+def unify_profile_cache(cache_dir: Path, *, strict: bool = False) -> int:
     """Make every cached engine's `.profile` hold the whole explicit profile.
 
     Without this, the engine cache never hits and every start rebuilds both
@@ -480,8 +481,9 @@ def unify_profile_cache(cache_dir: Path) -> int:
     next start unifies again. Files are grouped by graph and GPU architecture,
     so two GPUs sharing a cache are never merged.
 
-    Returns the number of files rewritten. Like the profile discovery, any
-    failure leaves the cache as it was, which costs only the rebuild.
+    Return the number of files rewritten. Standalone startup tolerates partial
+    rewrites because ORT can rebuild. Strict preparation discards the stage
+    on any failure so a partial rewrite cannot be published.
     """
     try:
         # Local: flatbuffers is an onnxruntime dependency, and the profile
@@ -491,6 +493,8 @@ def unify_profile_cache(cache_dir: Path) -> int:
         groups: dict[tuple[str, str], list[Path]] = {}
         for path in sorted(cache_dir.glob("*.profile")):
             match = _PROFILE_CACHE_FILE.match(path.name)
+            if strict and not match:
+                raise ValueError(f"Unrecognized TensorRT profile name: {path.name}")
             if match:
                 groups.setdefault((match["graph"], match["arch"]), []).append(path)
 
@@ -517,6 +521,8 @@ def unify_profile_cache(cache_dir: Path) -> int:
             )
         return rewritten
     except Exception as exc:  # noqa: BLE001 - never block startup
+        if strict:
+            raise
         _LOGGER.warning("Could not unify the TensorRT profile cache (%s)", exc)
         return 0
 

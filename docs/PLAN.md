@@ -44,7 +44,7 @@ while separating preparation from the serving process.
 - [x] **T1 — Cache identity.** Validate the voice and config hashes, GPU,
   TensorRT and ORT versions, shape profiles and precision before reuse. Change
   each in isolation to demonstrate invalidation.
-  Model and config hashes, profile bounds, precision and builder effort now
+  Model basename, voice and config hashes, profile bounds, precision and builder effort now
   select an engine directory under the GPU, TRT and ORT timing cache. Existing
   caches rebuild once. All 404 tests passed. Two fresh RTX 3050 processes used
   p2 and retained both engine timestamps (2.25 and 2.67 s including synthesis).
@@ -54,14 +54,15 @@ while separating preparation from the serving process.
   Run python -m piper_runtime.build --models-dir /data to prepare and verify
   the voice. On glados-02 with cached timings it took 35.9 s, then 0.53 s
   with no engine rewrites. Deleting one partition triggered a full repair.
-  All 418 tests passed, including corrupted files and mismatched targets.
+  Strict preparation rejects partial profile rewrites. With --local the builder
+  kept custom files offline and reused both engines in 0.56 s.
 - [x] **T3 — Serving path.** Load the artifacts without graph discovery or
   rebuilding. Verify with a read-only cache, missing artifacts and a long
   utterance that triggers the current split-and-retry path.
   The --prepared-only server started in 2.15 s as an unprivileged user and
   served all ten prompts/modes without modifying the read-only cache. A missing
   manifest failed before startup. A 243-phoneme piece at 3x length split and
-  retried successfully on TensorRT. All 420 tests, Ruff and ty passed.
+  retried successfully on TensorRT. All 422 tests, Ruff and ty passed.
 
 ## Phase 3 — Reduce runtime libraries and CPU
 

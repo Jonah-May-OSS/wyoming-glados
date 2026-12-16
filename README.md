@@ -116,7 +116,7 @@ server announces itself.
 
 ### Two caches, and why the second one matters more
 
-Engine caches include the weights, voice configuration, profile bounds,
+Engine caches include the model basename, weights, voice configuration, profile bounds,
 precision and builder optimization level. Timing data is shared by voices
 using the same GPU model, compute capability, TensorRT version and ONNX
 Runtime version. The new layout requires one rebuild after upgrading.
@@ -148,6 +148,11 @@ server on the same GPU with the same voice and models directory.
 python -m piper_runtime.build --models-dir /data
 python __main__.py --models-dir /data --prepared-only --streaming --uri tcp://0.0.0.0:10201
 ```
+
+**For retrained or custom voices, add `--local` to the builder command.**
+Without it the downloader manages the model and config, and may replace or
+remove files that differ from the published voice. Use `--voice-name NAME`
+on both commands to select `NAME.onnx` and `NAME.onnx.json`.
 
 The builder needs write access. It checks the voice files, discovers profiles
 and records hashes for each engine and profile. It reuses a verified set on

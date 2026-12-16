@@ -557,16 +557,17 @@ class TestEngineCacheDir:
         path.write_bytes(content)
         return path
 
-    def test_same_content_gives_the_same_directory(self, tmp_path):
+    def test_renaming_a_voice_changes_ort_engine_names(self, tmp_path):
         a = self._model(tmp_path, "a.onnx", b"weights")
         b = self._model(tmp_path, "b.onnx", b"weights")
-        assert engine_cache_dir(tmp_path, a) == engine_cache_dir(tmp_path, b)
+        assert engine_cache_dir(tmp_path, a) != engine_cache_dir(tmp_path, b)
 
     def test_different_weights_give_different_directories(self, tmp_path):
         """ONNX Runtime keys engines on topology, so retrains would collide."""
-        old = self._model(tmp_path, "old.onnx", b"epoch-33")
-        new = self._model(tmp_path, "new.onnx", b"epoch-64")
-        assert engine_cache_dir(tmp_path, old) != engine_cache_dir(tmp_path, new)
+        model = self._model(tmp_path, "voice.onnx", b"epoch-33")
+        old_cache = engine_cache_dir(tmp_path, model)
+        model.write_bytes(b"epoch-64")
+        assert old_cache != engine_cache_dir(tmp_path, model)
 
     def test_lives_under_the_shared_trt_cache_root(self, tmp_path):
         model = self._model(tmp_path, "v.onnx", b"weights")
