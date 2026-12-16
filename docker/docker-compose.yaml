@@ -12,7 +12,7 @@ x-voice: &voice
 
 services:
   engine-builder:
-    image: captnspdr/wyoming-glados:${GLADOS_VERSION:-2.3.0}-builder
+    image: captnspdr/wyoming-glados:${GLADOS_VERSION:-3.0.0}-builder
     environment: *voice
     volumes:
       - "${GLADOS_MODELS:-./models}:/usr/src/models"
@@ -20,7 +20,7 @@ services:
     restart: "no"
 
   wyoming-glados:
-    image: captnspdr/wyoming-glados:${GLADOS_VERSION:-2.3.0}
+    image: captnspdr/wyoming-glados:${GLADOS_VERSION:-3.0.0}
     depends_on:
       engine-builder:
         condition: service_completed_successfully

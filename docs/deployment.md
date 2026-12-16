@@ -1,7 +1,7 @@
-# Deploying GLaDOS 2.3.0 on discrete NVIDIA GPUs
+# Deploying GLaDOS 3.0.0 on discrete NVIDIA GPUs
 
-This guide covers the stable release. For the Rust development build see
-[the current instructions](../README.md#run-the-development-build).
+The Rust server runs TensorRT directly. Both images are Python-free.
+For the previous pair see the [2.3.0 guide](https://github.com/Jonah-May-OSS/wyoming-glados/blob/2.3.0/docs/deployment.md).
 
 Use the same version, GPU, model directory and voice in both containers.
 The first run downloads the published voice and builds FP32 engines. Allow
@@ -13,21 +13,21 @@ The separate JetPack 6 image retains its existing startup path.
 
 Run from the checkout root with the NVIDIA Container Toolkit configured.
 The [published](../docker/docker-compose.yaml) and
-[2.3.0 source](https://github.com/Jonah-May-OSS/wyoming-glados/blob/2.3.0/docker/docker-compose-github.yaml) configurations use GPU 0,
+[source](../docker/docker-compose-github.yaml) configurations use GPU 0,
 the published glados voice, its default speaker p2 and port 10201. Set
 `GPU_ID`, `VOICE_NAME`, `SPEAKER`, `GLADOS_MODELS` or `GLADOS_PORT` to override.
 Relative bind paths are relative to the Compose file. The default remains
 `docker/models`. For a source build use the source file with `up -d --build`.
 
 ```sh
-export GLADOS_VERSION=2.3.0
+export GLADOS_VERSION=3.0.0
 docker compose -f docker/docker-compose.yaml pull
 docker compose -f docker/docker-compose.yaml up -d
 docker compose -f docker/docker-compose.yaml logs engine-builder wyoming-glados
 ```
 
-Check for Prepared or Reusing, TensorRT first in the server provider list,
-the intended speaker and the listening message. A server-only restart
+Check the builder log for `Prepared` or `Reusing`, then verify the server
+logs `Loading verified plans`, the intended speaker ID and the listening message. A server-only restart
 reuses the mounted files. After changing the GPU or voice, stop the server
 and repeat the full Compose startup, including the builder.
 
@@ -39,6 +39,7 @@ voice. Set `VOICE_NAME` to the shared basename of the ONNX and ONNX JSON
 files. Add `command: ["--local"]` to the Compose engine-builder service or
 `args: ["--local"]` to the Kubernetes initContainer. For single-speaker
 voices remove any explicit speaker override. Keep a backup outside the mount.
+Only the released four-speaker graph has been validated with this runtime.
 
 ## Kubernetes
 
@@ -59,16 +60,13 @@ kubectl rollout status deployment/wyoming-glados --timeout=10m
 ## Upgrade and rollback
 
 Stop the old writer, save its configuration and snapshot its models directory
-or PVC before updating. Pin both image references together. For 2.3.0 use
-`captnspdr/wyoming-glados:2.3.0-builder` and `captnspdr/wyoming-glados:2.3.0`.
-On upgrade from 2.2.0 the builder creates a new cache once. A later compatible
-run checks the manifest and reuses the engines. If verification fails, stop
-serving and rerun the builder with a writable mount. Check the GPU identity,
+or PVC before updating. Pin both image references together. For 3.0.0 use
+`captnspdr/wyoming-glados:3.0.0-builder` and `captnspdr/wyoming-glados:3.0.0`.
+On upgrade from 2.3.0 the builder verifies and reuses compatible plans.
+If verification fails, stop serving and rerun the builder with a writable mount. Check the GPU identity,
 file permissions, voice selection and paired versions first.
 
-To roll back to 2.2.0, stop both new services, restore the saved volume and
-the old single-service configuration with a writable models mount, and pin
-`captnspdr/wyoming-glados:2.2.0`. Remove the initContainer from a Kubernetes
-rollback. Do not use the new two-service Compose file with an older tag.
-Confirm the speaker and TensorRT provider in logs and request speech before
-switching clients back.
+To roll back, stop both services and set `GLADOS_VERSION=2.3.0` in Compose.
+For Kubernetes, restore `2.3.0-builder` on the initContainer and `2.3.0` on
+the server. Restore the saved models if necessary. Confirm the speaker and
+request speech before switching clients back.

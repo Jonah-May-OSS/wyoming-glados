@@ -30,7 +30,7 @@ spec:
         glados-gpu: "true"
       initContainers:
         - name: engine-builder
-          image: captnspdr/wyoming-glados:2.3.0-builder
+          image: captnspdr/wyoming-glados:3.0.0-builder
           env: &voice
             - name: NVIDIA_VISIBLE_DEVICES
               value: "0"
@@ -43,7 +43,7 @@ spec:
               mountPath: /usr/src/models
       containers:
         - name: server
-          image: captnspdr/wyoming-glados:2.3.0
+          image: captnspdr/wyoming-glados:3.0.0
           env: *voice
           ports:
             - name: wyoming
