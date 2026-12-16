@@ -1,7 +1,7 @@
 version: "3"
 services:
   wyoming-glados:
-    image: captnspdr/wyoming-glados:latest-igpu
+    image: captnspdr/wyoming-glados:2.3.0-igpu
     container_name: wyoming-glados
     ports:
       - 10201:10201

@@ -1,11 +1,4 @@
-# Development dependencies
+# Development checks for the offline dataset and training tools
 pytest~=9.2.0
-pytest-asyncio~=1.5.0
-pytest-cov~=7.1.0
 ruff~=0.17.4
-# ty replaces pyright, and ruff's PL/D/ARG rules replace pylint.
-#
-# Pinned to an exact version, not a ~= range, because ty is pre-1.0 and its
-# diagnostics still move between releases. A floating pin would let a routine
-# dependency update turn a green PR red for reasons unrelated to the PR.
 ty==1.4.0

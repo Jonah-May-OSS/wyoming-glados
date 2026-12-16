@@ -186,31 +186,9 @@ dataset_tools/serve_glados.sh           # Wyoming server on :10201
 pass is **required**: the raw export leaves internal shapes unresolved and the
 TensorRT provider refuses to partition it.
 
-### Serve from Windows, not WSL, if you can
-
-Home Assistant needs to reach the server over the LAN, and **WSL2 does not
-share the Windows host IP by default** - it sits behind NAT on its own subnet,
-so nothing on the LAN can reach it.
-
-The tidy fix is WSL mirrored networking (`networkingMode=mirrored` in
-`%USERPROFILE%\.wslconfig`), but applying it needs `wsl --shutdown`, which
-kills any training run in progress. Do not do that mid-training.
-
-So prefer running the server natively on Windows, where it binds the host IP
-directly and Home Assistant just works. Training stays in WSL; the two are
-independent, and the exported voice is reachable from both sides.
-
-If you must serve from WSL while training runs, forward the port from Windows
-instead of restarting WSL:
-
-```powershell
-# WSL_IP changes on every WSL restart, so re-run this after one.
-netsh interface portproxy add v4tov4 `
-  listenport=10201 listenaddress=0.0.0.0 `
-  connectport=10201 connectaddress=<WSL_IP>
-New-NetFirewallRule -DisplayName "Wyoming GLaDOS" -Direction Inbound `
-  -LocalPort 10201 -Protocol TCP -Action Allow
-```
+The preview uses the Rust Docker images, requires GPU access in Docker and
+runs the builder with `--local` to preserve your exported weights. The server
+expects the same two partitions and scales input as the released voice.
 
 ### Home Assistant
 
@@ -218,22 +196,7 @@ Settings -> Devices & Services -> Add Integration -> **Wyoming Protocol**, then
 enter the host IP and port `10201`. The voice appears as a TTS entity usable
 from assist pipelines, `tts.speak`, and automations.
 
-### Gotcha: onnxruntime CPU shadows the GPU build
-
-`piper-tts` depends on CPU `onnxruntime`. Installing it alongside
-`onnxruntime-gpu` leaves both present, and the CPU build wins on import - so
-`get_available_providers()` returns only CPU and the TensorRT provider is
-silently unavailable. Install piper-tts first, then:
-
-```bash
-pip uninstall -y onnxruntime
-pip install --force-reinstall --no-deps onnxruntime-gpu
-```
-
-Verify with `get_available_providers()`; it must list
-`TensorrtExecutionProvider`.
-
-## TensorRT spike findings
+## Historical TensorRT spike findings
 
 Measured against a stock `en_US-lessac-medium` Piper voice (2,755 nodes) on an
 RTX 4080, to de-risk Phase 3 before training.

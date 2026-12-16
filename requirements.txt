@@ -1,8 +1,0 @@
--r requirements-runtime.txt
-
-# Read only at startup, to resolve TensorRT shape profiles: the profile inputs
-# are internal tensors whose dimensions are not exposed by onnxruntime. Without
-# profiles TensorRT recompiles on nearly every request, because the stochastic
-# duration predictor gives the decoder a new length each time - 2939 ms per
-# utterance against 9.9 ms with them.
-onnx~=1.20

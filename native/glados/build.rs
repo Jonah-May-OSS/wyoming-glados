@@ -8,13 +8,13 @@ fn main() {
     };
     println!("cargo:rustc-env=GLADOS_ORT_VERSION={ort}");
     println!("cargo:rerun-if-env-changed=GLADOS_INCLUDE");
-    println!("cargo:rerun-if-changed=../direct-trt/bridge.cpp");
+    println!("cargo:rerun-if-changed=bridge.cpp");
     println!("cargo:rerun-if-changed=ort.c");
     cc::Build::new()
         .cpp(true)
         .std("c++17")
         .include(&include)
-        .file("../direct-trt/bridge.cpp")
+        .file("bridge.cpp")
         .flag_if_supported("-Wno-deprecated-declarations")
         .compile("glados_trt");
     let soname = format!("\"libonnxruntime.so.{ort}\"");

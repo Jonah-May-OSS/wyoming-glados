@@ -9,7 +9,7 @@ as acceptance checks. Go was a comparison probe only.
 
 ## Native inference memory
 
-[Replay harness](benchmarks/native/README.md), RTX 3050, p2, ORT 1.32.0.
+[Replay harness](https://github.com/Jonah-May-OSS/wyoming-glados/blob/bd44f73967acabfbda651bf4d912497387c296f1/docs/benchmarks/native/README.md), RTX 3050, p2, ORT 1.32.0.
 Median of three fresh processes per host, 175 sentence runs per trial.
 
 | Host | Resident MiB | Peak MiB |
