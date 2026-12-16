@@ -97,13 +97,27 @@ engines on both sides, RSS fell from 1,391 to 1,282 MiB and VRAM stayed at
   two. All 30 p2 audio checks passed. Blocking GPU waits slowed first audio,
   so CUDA and ORT scheduling remain unchanged.
 
+### Close recap
+
+Phase 3 closed after [#687](https://github.com/Jonah-May-OSS/wyoming-glados/pull/687)
+passed GPU and hosted checks. PCM framing saved about 7% CPU. Keep full
+TensorRT, the CUDA fallback and default wait scheduling. Recheck concurrent
+first audio and the cuDNN fallback when packaging.
+
 ## Phase 4 — Ship and measure both images
 
-- [ ] **T1 — Packaging.** Split builder and runtime requirements and images.
+- [x] **T1 — Packaging.** Split builder and runtime requirements and images.
   Verify the runtime starts on prebuilt artifacts without build dependencies.
-- [ ] **T2 — Deployment.** Exercise Compose and an isolated k3s initContainer
+  Builder and runtime share GPU layers. The amd64 server loaded prepared p2
+  with ONNX, TensorRT builder resources and [three cuDNN libraries](runtime.md#cudnn-fallback-checks)
+  removed. All 30 RTX 4080 captures passed, as did forced CUDA on both GPUs.
+- [x] **T2 — Deployment.** Exercise Compose and an isolated k3s initContainer
   with the same GPU and shared volume. Verify clean builds, cache reuse and
   upgrades. Keep model and speaker selection consistent across containers.
+  [Compose and k3s](deployment.md) passed. The RTX 4080 upgraded from 2.2.0,
+  reused engines, then served all four prompts on rollback. On glados-02 a
+  clean PVC built both engines, the read-only server selected p2 and a pod
+  restart reused the manifest. All 30 Compose transcripts matched.
 - [ ] **T3 — Release checks.** Publish matching tags through CI after approval.
   Compare image size, pull time, startup and all Phase 1 metrics with the
   baseline, including the cost of the first builder pull. Document deployment

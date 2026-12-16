@@ -1,0 +1,73 @@
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: glados-models
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests:
+      storage: 2Gi
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: wyoming-glados
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      app: wyoming-glados
+  template:
+    metadata:
+      labels:
+        app: wyoming-glados
+    spec:
+      runtimeClassName: nvidia
+      automountServiceAccountToken: false
+      nodeSelector:
+        glados-gpu: "true"
+      initContainers:
+        - name: engine-builder
+          image: captnspdr/wyoming-glados:2.3.0-builder
+          env: &voice
+            - name: NVIDIA_VISIBLE_DEVICES
+              value: "0"
+            - name: VOICE_NAME
+              value: glados
+            - name: SPEAKER
+              value: p2
+          volumeMounts:
+            - name: models
+              mountPath: /usr/src/models
+      containers:
+        - name: server
+          image: captnspdr/wyoming-glados:2.3.0
+          env: *voice
+          ports:
+            - name: wyoming
+              containerPort: 10201
+          readinessProbe:
+            tcpSocket:
+              port: wyoming
+            periodSeconds: 2
+          volumeMounts:
+            - name: models
+              mountPath: /usr/src/models
+              readOnly: true
+      volumes:
+        - name: models
+          persistentVolumeClaim:
+            claimName: glados-models
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: wyoming-glados
+spec:
+  selector:
+    app: wyoming-glados
+  ports:
+    - port: 10201
+      targetPort: wyoming

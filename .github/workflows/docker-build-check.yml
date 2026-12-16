@@ -16,6 +16,7 @@ on:
       - "docker/Dockerfile"
       - "docker/Dockerfile.igpu"
       - "requirements.txt"
+      - "requirements-runtime.txt"
       - "requirements-piper.txt"
       - "docker/run.sh"
       - ".github/workflows/docker-build-check.yml"
@@ -89,6 +90,7 @@ jobs:
           file: ./docker/Dockerfile
           push: false
           load: true
+          target: runtime
           tags: wyoming-glados:build-check
           platforms: linux/amd64
           # Read-only: this job has no registry login, so it seeds from
@@ -96,6 +98,31 @@ jobs:
           # requirements.txt changes rarely, so the expensive venv layer
           # is usually a hit even on a cache from the last release.
           cache-from: type=registry,ref=captnspdr/wyoming-glados:buildcache
+
+      - name: Build preparation image using the same layers
+        uses: docker/build-push-action@83bfd93ab480705a7b99a2ed02765137f5ab55ba
+        with:
+          context: .
+          file: ./docker/Dockerfile
+          target: builder
+          load: true
+          tags: wyoming-glados:builder-check
+          platforms: linux/amd64
+
+      - name: Verify the preparation and serving boundary
+        run: |
+          docker run --rm wyoming-glados:builder-check --help
+          docker run --rm wyoming-glados:build-check --help
+          for target in builder-check build-check; do
+            docker run --rm --entrypoint python "wyoming-glados:$target" -c '
+          from importlib.util import find_spec
+          from pathlib import Path
+          import sys
+          builder = sys.argv[1] == "builder-check"
+          assert (find_spec("onnx") is not None) == builder
+          assert any(Path(sys.prefix).rglob("libnvinfer_builder_resource_*.so.*")) == builder
+          ' "$target"
+          done
 
       - name: Import smoke test (venv relocated onto the slim runtime, no GPU)
         # onnxruntime and tensorrt import cleanly without a GPU and prove the
@@ -172,8 +199,8 @@ jobs:
           docker run --rm \
             --entrypoint /usr/src/wyoming-glados/venv/bin/python \
             wyoming-glados:build-check \
-            -c "from piper.phonemize_espeak import EspeakPhonemizer; \
-                out = EspeakPhonemizer().phonemize('en-us', 'Hello there.'); \
+            -c "from piper_runtime.runner import _espeak_phonemizer_class; \
+                out = _espeak_phonemizer_class()().phonemize('en-us', 'Hello there.'); \
                 assert out and out[0], out; \
                 print('phonemes', out[0][:6])"
 

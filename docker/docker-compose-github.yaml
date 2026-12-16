@@ -1,25 +1,44 @@
-version: "3"
+x-gpu: &gpu
+  resources:
+    reservations:
+      devices:
+        - driver: nvidia
+          device_ids: ["${GPU_ID:-0}"]
+          capabilities: [gpu]
+
+x-voice: &voice
+  VOICE_NAME: "${VOICE_NAME:-glados}"
+  SPEAKER: "${SPEAKER:-}"
+
 services:
-  wyoming-glados:
+  engine-builder:
+    image: wyoming-glados-local:builder
     build:
-      # The Dockerfile COPYs the repo (source, requirements, run.sh),
-      # so the context is the repo root, not docker/.
       context: ..
       dockerfile: docker/Dockerfile
-    image: wyoming-glados
-    container_name: wyoming-glados
-    ports:
-      - 10201:10201
+      target: builder
+    environment: *voice
     volumes:
-      - ./models:/usr/src/models:rw
+      - "${GLADOS_MODELS:-./models}:/usr/src/models"
+    deploy: *gpu
+    restart: "no"
+
+  wyoming-glados:
+    image: wyoming-glados-local:runtime
+    build:
+      context: ..
+      dockerfile: docker/Dockerfile
+      target: runtime
+    depends_on:
+      engine-builder:
+        condition: service_completed_successfully
+    ports:
+      - "${GLADOS_PORT:-10201}:10201"
+    volumes:
+      - "${GLADOS_MODELS:-./models}:/usr/src/models:ro"
     environment:
-      - STREAMING=true
-      - DEBUG=false
+      <<: *voice
+      STREAMING: "true"
+      DEBUG: "false"
+    deploy: *gpu
     restart: unless-stopped
-    deploy:
-      resources:
-        reservations:
-          devices:
-            - driver: nvidia
-              count: 1
-              capabilities: [gpu]

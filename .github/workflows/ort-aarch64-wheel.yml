@@ -10,7 +10,7 @@
 # architectures, every time. Doing it here puts it on the critical path of a
 # version bump instead - and only the arm64 half of one.
 #
-# The version is read from requirements.txt rather than configured
+# The version is read from requirements-runtime.txt rather than configured
 # separately, so the wheel is always the onnxruntime the pin describes.
 # renovate.json automerges minor and patch bumps of onnxruntime-gpu, which is
 # exactly the event that needs a fresh wheel, so this triggers on pushes that
@@ -28,7 +28,7 @@ on:
   push:
     branches: [main]
     paths:
-      - "requirements.txt"
+      - "requirements-runtime.txt"
       - "docker/Dockerfile.ortwheel"
       - ".github/workflows/ort-aarch64-wheel.yml"
   workflow_dispatch:
@@ -59,9 +59,9 @@ jobs:
           set -euo pipefail
           # onnxruntime-gpu[cuda,cudnn]~=1.29.0  ->  v1.29.0
           version="$(sed -n 's/^onnxruntime-gpu.*[~=><]=*[[:space:]]*\([0-9][0-9.]*\).*/\1/p' \
-                       requirements.txt | head -1)"
+                       requirements-runtime.txt | head -1)"
           if [ -z "$version" ]; then
-            echo "::error::Could not read the onnxruntime-gpu version from requirements.txt"
+            echo "::error::Could not read the onnxruntime-gpu version from requirements-runtime.txt"
             exit 1
           fi
           ort_ref="v${version}"
@@ -84,7 +84,7 @@ jobs:
     if: needs.resolve.outputs.needed == 'true'
     # Native arm64 rather than QEMU: emulating a CUDA compile is the one
     # thing guaranteed to make this unaffordable. Free for public repos.
-    runs-on: ubuntu-26.04-arm
+    runs-on: ubuntu-24.04-arm
     # Just under the hosted-runner cap, so a build that does not fit records
     # that fact instead of being killed with nothing to show. If this ever
     # trips, THAT is the evidence for moving the job to a self-hosted runner.
