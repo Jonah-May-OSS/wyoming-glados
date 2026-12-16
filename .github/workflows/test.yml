@@ -14,6 +14,18 @@ on:
       - 'renovate.json'
 
 jobs:
+  native_feed_tests:
+    name: Direct TensorRT feed tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@0c366fd6a839edf440554fa01a7085ccba70ac98
+      - name: Test the Rust feed parser without GPU libraries
+        working-directory: native/direct-trt
+        run: |
+          rustfmt --edition 2021 --check main.rs
+          rustc --edition=2021 --test main.rs -o "$RUNNER_TEMP/feed-tests"
+          "$RUNNER_TEMP/feed-tests"
+
   # Add a dependency job that waits for required checks
   wait_for_checks:
     name: "Wait for required checks"
