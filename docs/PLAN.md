@@ -32,6 +32,13 @@ release after measuring both slim servers. Jetson work is deferred.
   sentence used two TensorRT engines, one 8-byte copy to the host and one
   CUDA Range operation. No graph operator ran on the CPU provider.
 
+### Close recap
+
+Phase 1 closed after [#685](https://github.com/Jonah-May-OSS/wyoming-glados/pull/685)
+passed hosted and GPU CI. The prepared process used 1,302 MiB less RSS and
+306 MiB less VRAM. Preserve both TensorRT partitions and dynamic CUDA Range
+while separating preparation from the serving process.
+
 ## Phase 2 — Separate preparation from serving
 
 - [ ] **T1 — Cache identity.** Validate the voice and config hashes, GPU,
