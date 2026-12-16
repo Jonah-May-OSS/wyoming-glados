@@ -4,15 +4,33 @@ use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 use std::{
     ffi::CStr,
-    fs, io,
+    fmt::Write,
+    fs,
+    io::Read,
     path::{Path, PathBuf},
 };
+
+fn hex(bytes: &[u8]) -> String {
+    let mut result = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        write!(result, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    result
+}
 
 pub fn sha256(path: &Path) -> Result<String, String> {
     let mut file = fs::File::open(path).map_err(|e| format!("{}: {e}", path.display()))?;
     let mut digest = Sha256::new();
-    io::copy(&mut file, &mut digest).map_err(|e| e.to_string())?;
-    Ok(format!("{:x}", digest.finalize()))
+    let mut buffer = [0; 64 * 1024];
+    loop {
+        match file.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => digest.update(&buffer[..n]),
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(e) => return Err(format!("{}: {e}", path.display())),
+        }
+    }
+    Ok(hex(&digest.finalize()))
 }
 
 // Reproduce the sorted, ASCII-escaped JSON encoding of 2.3.0 byte for byte.
@@ -47,7 +65,7 @@ fn canonical(value: &Value) -> String {
     }
 }
 fn key(value: Value) -> String {
-    format!("{:x}", Sha256::digest(canonical(&value).as_bytes()))[..24].to_string()
+    hex(&Sha256::digest(canonical(&value).as_bytes())[..12])
 }
 
 fn gpu() -> Result<String, String> {
@@ -172,6 +190,16 @@ pub fn verified(dir: &Path) -> Result<[PathBuf; 2], String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn streams_multiple_buffers_into_a_standard_sha256_digest() {
+        let file = tempfile::NamedTempFile::new().unwrap();
+        fs::write(file.path(), vec![b'a'; 1_000_000]).unwrap();
+        assert_eq!(
+            sha256(file.path()).unwrap(),
+            "cdc76e5c9914fb9281a1c7e284d73e67f1809a48a497200e046d39ccc7112cd0"
+        );
+    }
+
     #[test]
     fn published_keys() {
         assert_eq!(
