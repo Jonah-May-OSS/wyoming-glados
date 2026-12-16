@@ -48,3 +48,28 @@ with `nvidia-smi`. CPU is the change in server user plus system ticks in
 warmups. Startup was sampled every 50 ms from process launch to the listening
 log. The client checked 22,050 Hz mono 16-bit audio and rejected empty or
 all-zero responses. These checks do not establish perceptual quality.
+
+## Quality
+
+Run `python script/benchmark.py --capture samples > quality.jsonl` against a
+streaming-enabled server. Use a new directory for each build. The command
+writes three WAVs per prompt for both whole-text and word-by-word requests.
+It checks the response format, ordering, nonempty PCM and stream termination.
+Compare the WAVs and the JSON lines before and after changes. Keep recordings
+outside the image and repository.
+
+On glados-02 the voice selected p2 (ID 2). All 30 recordings had 22,050 Hz
+mono 16-bit audio, with zero samples at or beyond +/-32767. Whisper
+`large-v3-turbo` on CPU (English, temperature zero, no previous text) recovered
+all expected words in order after lowercasing, removing punctuation and
+expanding % to percent. This catches omissions and ordering errors. Speaker
+selection was checked in the server logs. Listen to paired samples before
+accepting changes that could affect timbre or prosody.
+
+| Prompt | Range across both modes, seconds |
+| --- | ---: |
+| Short | 0.75 to 0.87 |
+| Command | 1.66 to 1.80 |
+| Numbers | 4.96 to 5.41 |
+| Two sentences | 3.29 to 3.41 |
+| Long | 11.54 to 11.97 |

@@ -15,11 +15,14 @@ release after measuring both slim servers. Jetson work is deferred.
   [Measured on glados-02](baseline.md). Restarting with the same two engines
   reduced RSS from 2,589 to 1,287 MiB and VRAM from 1,088 to 782 MiB.
   TensorRT was first in both provider lists and the voice selected p2.
-- [ ] **T2 — Quality checks.** Save reference samples for short, ordinary,
+- [x] **T2 — Quality checks.** Save reference samples for short, ordinary,
   numeric, multi-sentence and long text. Check streaming order, sample rate,
   speech duration, clipping, missing words and speaker identity. Compare
   repeated runs to measure the voice's natural variation before judging
   differences. The duration predictor is stochastic.
+  All 30 p2 samples passed the [audio and transcript checks](baseline.md#quality).
+  Streaming preserved sentence order. The long prompt ranged from 11.54 to
+  11.97 seconds across six runs, with no full-scale samples.
 - [ ] **T3 — Execution providers.** Profile one synthesis per prompt, record
   which subgraphs require CUDA or CPU and which run in TensorRT, and measure
   host/device transfers. Check cold and cached builds produce the same
