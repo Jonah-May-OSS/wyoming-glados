@@ -1,9 +1,9 @@
 # Wyoming-GLaDOS runtime slimming
 
 Reduce serving image size, steady and peak RSS, VRAM and CPU while preserving
-speech quality, time to first audio and completion latency. Keep Python and
-the existing Wyoming API. Revisit Rust or Go separately as a possible major
-release after measuring both slim servers. Jetson work is deferred.
+speech quality, time to first audio and completion latency. Keep the 2.3.0 Python
+release as the reference for Rust experiments targeting 3.0.0. Preserve
+the Wyoming API. Jetson work is deferred.
 
 ## Phase 1 — Measure synthesis and map the graph
 
@@ -137,3 +137,17 @@ Compose rollback passed on the RTX 4080.
 The JetPack retry published the arm64 manifest for `2.3.0-igpu` (3.71 GB
 compressed). Jetson hardware validation remains open. The [Rust evaluation](language-evaluation.md)
 informs 3.0.0. Keep 2.3.0 as the Python reference.
+
+## Phase 5 - Direct TensorRT experiments for 3.0.0
+
+- [x] **T1 - Direct p2 inference.** Reuse both verified engines, dynamic
+  durations, scales and speaker inputs. Check identical audio, split retries,
+  concurrent requests, memory and latency against the 2.3.0 server.
+  The [lab worker](../native/direct-trt/README.md) reduced combined RSS from
+  1,274 to 603-608 MiB on the RTX 3050. All 30 WAVs matched byte for byte.
+  Split recovery and two clients passed. The Python front end remains.
+- [ ] **T2 - Packaging.** Remove the serving dependency on ORT for cache
+  identity. Measure compressed image bytes, startup and memory for a separate
+  experimental image. Preserve the existing Python fallback deployment.
+- [ ] **T3 - Compatibility.** Check additional GPU targets and voices, worker
+  failure handling, concurrency and fallback before considering a rollout.
