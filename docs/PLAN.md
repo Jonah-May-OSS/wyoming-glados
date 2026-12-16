@@ -75,10 +75,13 @@ engines on both sides, RSS fell from 1,391 to 1,282 MiB and VRAM stayed at
 
 ## Phase 3 — Reduce runtime libraries and CPU
 
-- [ ] **T1 — Dependency budget.** Measure loaded libraries and installed size.
+- [x] **T1 — Dependency budget.** Measure loaded libraries and installed size.
   GLaDOS is already torch-free. Its ORT TensorRT provider links to TensorRT 10
   and uses CUDA for parts of the graph. Check the actual dependencies before
   removing any libraries or changing runtime bindings.
+  The [library census](runtime.md) found 1,814 MiB of TensorRT builder
+  resources absent from the prepared server's mappings. All 30 audio checks
+  passed with those files withheld. Retain CUDA and the TensorRT parser.
 - [ ] **T2 — Lean runtime feasibility.** Test version-compatible engines only
   where the graph permits it. Keep a working fallback for unsupported nodes.
   Require the Phase 1 checks, no unexpected provider fallback and measured
