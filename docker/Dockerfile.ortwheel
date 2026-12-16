@@ -22,7 +22,7 @@
 # SBSA aarch64 variant.
 #
 # 26.05 specifically, because it ships TensorRT 10.16.1.11 - the exact
-# version requirements.txt pins tensorrt-cu13 to. The wheel is therefore
+# version requirements-runtime.txt pins tensorrt-cu13 to. The wheel is therefore
 # compiled against the same TensorRT build the image runs it on, not merely
 # a compatible soname. NVIDIA's container release notes map the rest:
 # 26.02 is 10.15.1.26, 26.04 and 26.05 are 10.16.1.11, and 26.06 onwards
@@ -56,12 +56,12 @@ RUN python3 -m venv /opt/cmake \
     && /opt/cmake/bin/pip install --no-cache-dir "cmake>=3.31" \
     && /opt/cmake/bin/cmake --version
 
-# Pinned by the caller from requirements.txt, so the compiled wheel is always
+# Pinned by the caller from requirements-runtime.txt, so the compiled wheel is always
 # the same onnxruntime version the pin describes. A mismatch would put a
 # different ONNX Runtime in the image than the requirements file claims.
 # The base image's TensorRT major is not free to choose. The wheel built here
 # links whatever libnvinfer the base provides, and at runtime the image
-# resolves that against the tensorrt-cu13 pin in requirements.txt - which is
+# resolves that against the tensorrt-cu13 pin in requirements-runtime.txt - which is
 # on the 10.x line. Build on a TensorRT 11 base and the wheel needs
 # libnvinfer.so.11 while the image ships libnvinfer.so.10, so the provider
 # cannot load.
@@ -79,7 +79,7 @@ RUN set -eu; \
     if ! ldconfig -p | grep -q "libnvinfer.so.${TRT_SONAME_MAJOR}"; then \
       echo "This base provides:"; \
       ldconfig -p | grep -o 'libnvinfer.so.[0-9]*' | sort -u; \
-      echo "but requirements.txt pins tensorrt-cu13 on the ${TRT_SONAME_MAJOR}.x line."; \
+      echo "but requirements-runtime.txt pins tensorrt-cu13 on the ${TRT_SONAME_MAJOR}.x line."; \
       echo "Move the base image and the tensorrt-cu13 pin together, or not at all."; \
       exit 1; \
     fi; \

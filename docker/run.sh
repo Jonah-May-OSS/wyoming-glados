@@ -30,8 +30,8 @@ if [[ "${DEBUG,,}" == "true" ]]; then
     DEBUG_FLAG="--debug"
 fi
 
-python __main__.py \
+exec python __main__.py \
     --uri 'tcp://0.0.0.0:10201' \
-    --models-dir ${MODEL_DIR} \
+    --models-dir "$MODEL_DIR" \
     ${DEBUG_FLAG} \
-    ${STREAMING_FLAG}
+    ${STREAMING_FLAG} "$@"

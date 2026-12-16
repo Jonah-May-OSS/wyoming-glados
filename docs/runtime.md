@@ -103,3 +103,21 @@ The earlier trial measured 16.19 vs 15.99 ms for that case. Recheck
 concurrent latency on the packaged image. All 30 p2 captures passed framing
 and audio checks with zero clipped samples. The unit test reconstructs the
 original PCM byte for byte across two buffers and a partial final chunk.
+
+## cuDNN fallback checks
+
+In a disposable amd64 2.2.0 pod with the Phase 3 code on the RTX 3050,
+start a fresh process per experiment. Move one cuDNN library out of the
+loader path, run the four timing prompts with `PiperTTSRunner(models_dir,
+use_trt=False)`, and restore it before the next run. Require CUDA first
+and nonsilent PCM from every sentence. Repeat with the candidate set absent.
+
+* Removing `libcudnn_ops` or `libcudnn_engines_precompiled` broke CUDA Conv.
+  Keep both and the lazily loaded runtime compiler, tensor IR and heuristic
+  libraries observed in the working CUDA process.
+* Removing `libcudnn_adv`, `libcudnn_cnn` and `libcudnn_ext` together saved
+  107,095,563 bytes on disk. The published p2 voice passed all four CUDA
+  prompts and 30 prepared TensorRT captures with zero clipped samples.
+  The packaged amd64 server also passed the forced CUDA test on an RTX 4080.
+* Keep all three in the builder and on ARM. Recheck after provider or
+  voice changes. Tests cover this VITS graph, not arbitrary custom graphs.

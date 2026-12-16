@@ -62,7 +62,7 @@ FROM ortwheel-${TARGETARCH} AS ortwheel
 # so builder and runtime had to agree on glibc and the python minor version.
 # They are now the same image, so they agree by construction.
 # ===========================================================================
-FROM ubuntu:24.04 AS builder
+FROM ubuntu:24.04 AS dependencies
 
 WORKDIR /usr/src
 
@@ -86,7 +86,7 @@ RUN printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https:
 # checks validated main rather than the change under test, and (b) a release
 # tag could publish an image built from a different commit than the tag. The
 # build context is the repo root, so `context: .` in the workflows.
-COPY . /usr/src/wyoming-glados
+COPY requirements*.txt /usr/src/wyoming-glados/
 
 # The Linux tensorrt wheel ships ~1.8 GB of Windows cross-compilation builder
 # resources (libnvinfer_builder_resource_win_*). A Linux container cannot
@@ -131,13 +131,8 @@ ARG TARGETARCH
 # re-running all four provider configurations (TRT->CUDA->CPU, TRT->CPU,
 # CUDA->CPU, CPU): all still synthesize valid audio.
 #
-# The unused cuDNN engine libraries next to it look like the same kind of
-# free win and are NOT. libcudnn_engines_precompiled, _engines_tensor_ir,
-# _adv, _heuristic, _ops and _engines_runtime_compiled (~715 MB) never appear
-# in /proc/self/maps during a TensorRT-served request, because cuDNN loads
-# them lazily and TensorRT is doing the convolutions. Delete them and the
-# CUDA fallback dies on its first Conv node. Measured, not guessed - do not
-# 'optimise' them away on the strength of a library-load audit.
+# Preserve the cuDNN fallback. In particular, removing ops or precompiled
+# engines broke Conv in the CUDA-only probe. See docs/runtime.md.
 
 # Empty on amd64, one wheel on arm64. Installed AFTER requirements.txt and
 # with --no-deps, so onnxruntime-gpu's CUDA and cuDNN dependency wheels are
@@ -167,7 +162,21 @@ RUN --mount=type=cache,id=pip-$TARGETARCH,target=/root/.cache/pip,sharing=locked
               ! -name "libnvinfer_builder_resource_${TRT_ARCH}.so.*" -delete; \
        fi \
     && find venv -name 'libcufft*.so*' -delete \
-    && rm -rf .git
+    && mkdir -p /extras/tensorrt_libs \
+    && cd venv/lib/python3.12/site-packages \
+    && mv tensorrt_libs/*nvinfer_builder_resource* /extras/tensorrt_libs/ \
+    && mv onnx onnx-*.dist-info /extras/
+
+# Keep the full library set for preparation and untested architectures.
+# Moving files before the final COPY actually saves bytes in the serving layer.
+RUN set -eu; \
+    if [ "$TARGETARCH" = amd64 ]; then \
+      cd venv/lib/python3.12/site-packages; \
+      mkdir -p /extras/nvidia/cudnn/lib; \
+      for lib in adv cnn ext; do \
+        mv "nvidia/cudnn/lib/libcudnn_${lib}.so.9" /extras/nvidia/cudnn/lib/; \
+      done; \
+    fi
 
 # ===========================================================================
 # Runtime: slim Ubuntu (matches the NGC base's Ubuntu 24.04 / glibc /
@@ -177,7 +186,7 @@ RUN --mount=type=cache,id=pip-$TARGETARCH,target=/root/.cache/pip,sharing=locked
 # injected by the NVIDIA container runtime. Drops the ~3.8 GB CUDA devel
 # toolkit + build toolchain that the self-contained venv makes redundant.
 # ===========================================================================
-FROM ubuntu:24.04 AS runtime
+FROM ubuntu:24.04 AS base
 
 RUN printf 'Acquire::Retries "3";\nAcquire::http::Timeout "30";\nAcquire::https::Timeout "30";\n' > /etc/apt/apt.conf.d/99network-resilience \
     && apt-get update && apt-get install -y --no-install-recommends \
@@ -194,7 +203,7 @@ ENV NVIDIA_VISIBLE_DEVICES=all \
 ENV VIRTUAL_ENV=/usr/src/wyoming-glados/venv
 ENV PATH="$VIRTUAL_ENV/bin:$PATH"
 
-COPY --from=builder /usr/src/wyoming-glados /usr/src/wyoming-glados
+COPY --from=dependencies /usr/src/wyoming-glados /usr/src/wyoming-glados
 
 # onnxruntime dlopens the CUDA, cuDNN and TensorRT shared libraries at runtime.
 # They live inside the venv's site-packages, which the dynamic loader does not
@@ -232,9 +241,19 @@ RUN set -eu; \
       || { echo "provider has unresolved libraries:"; echo "$MISSING"; exit 1; }; \
     echo "TensorRT provider resolves OK on $(uname -m)"
 
-WORKDIR /
-COPY docker/run.sh ./
+WORKDIR /usr/src/wyoming-glados
+COPY __main__.py download.py VERSION ./
+COPY piper_runtime/ piper_runtime/
+COPY server/ server/
+COPY docker/run.sh /run.sh
 
+# Both images share the large serving layers. Only preparation adds the
+# ONNX graph inspector and native TensorRT compiler resources.
+FROM base AS builder
+COPY --from=dependencies /extras/ /usr/src/wyoming-glados/venv/lib/python3.12/site-packages/
+RUN ldconfig
+ENTRYPOINT ["python", "-m", "piper_runtime.build"]
+
+FROM base AS runtime
 EXPOSE 10201
-
-ENTRYPOINT ["bash", "/run.sh"]
+ENTRYPOINT ["bash", "/run.sh", "--prepared-only"]

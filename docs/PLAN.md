@@ -106,8 +106,11 @@ first audio and the cuDNN fallback when packaging.
 
 ## Phase 4 — Ship and measure both images
 
-- [ ] **T1 — Packaging.** Split builder and runtime requirements and images.
+- [x] **T1 — Packaging.** Split builder and runtime requirements and images.
   Verify the runtime starts on prebuilt artifacts without build dependencies.
+  Builder and runtime share GPU layers. The amd64 server loaded prepared p2
+  with ONNX, TensorRT builder resources and [three cuDNN libraries](runtime.md#cudnn-fallback-checks)
+  removed. All 30 RTX 4080 captures passed, as did forced CUDA on both GPUs.
 - [ ] **T2 — Deployment.** Exercise Compose and an isolated k3s initContainer
   with the same GPU and shared volume. Verify clean builds, cache reuse and
   upgrades. Keep model and speaker selection consistent across containers.
