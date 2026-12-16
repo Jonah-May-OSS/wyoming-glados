@@ -189,6 +189,13 @@ template <class F> bool guard(Pair *p, F call) noexcept {
 }
 } // namespace
 extern "C" {
+bool gpu_name(char *out, size_t capacity) noexcept {
+  cudaDeviceProp gpu{};
+  if (cudaGetDeviceProperties(&gpu, 0) != cudaSuccess)
+    return false;
+  int n = std::snprintf(out, capacity, "%s (sm%d%d)", gpu.name, gpu.major, gpu.minor);
+  return n > 0 && static_cast<size_t>(n) < capacity;
+}
 Pair *open_pair(const int64_t *range, size_t count) noexcept {
   Pair *p = nullptr;
   guard(nullptr, [&] { p = new Pair(range, count); });

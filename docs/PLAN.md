@@ -146,8 +146,12 @@ informs 3.0.0. Keep 2.3.0 as the Python reference.
   The [lab worker](../native/direct-trt/README.md) reduced combined RSS from
   1,274 to 603-608 MiB on the RTX 3050. All 30 WAVs matched byte for byte.
   Split recovery and two clients passed. The Python front end remains.
-- [ ] **T2 - Packaging.** Remove the serving dependency on ORT for cache
+- [x] **T2 - Packaging.** Remove the serving dependency on ORT for cache
   identity. Measure compressed image bytes, startup and memory for a separate
   experimental image. Preserve the existing Python fallback deployment.
+  The Rust server and builder use native libraries without an interpreter.
+  On the RTX 3050, the server was ready in 1.08 s, RSS fell from 1,287 to
+  541 MiB and all 30 WAVs matched. The amd64 server measured 310 MB compressed
+  locally (zstd 3). The published 2.3.0 pair remains available for rollback.
 - [ ] **T3 - Compatibility.** Check additional GPU targets and voices, worker
   failure handling, concurrency and fallback before considering a rollout.
