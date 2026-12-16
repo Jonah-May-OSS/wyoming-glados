@@ -44,11 +44,15 @@ graph to avoid constant host/device copies.
 
 from __future__ import annotations
 
+import ctypes
 import hashlib
 import importlib
+import importlib.metadata
 import json
 import logging
 import re
+import sys
+import tempfile
 import threading
 import time
 from collections.abc import Iterator, Mapping, Sequence
@@ -81,6 +85,7 @@ WARMUP_PHONEMES = ("ɑ", "a", "ə", "ɪ", "i", "oʊ", "ˈoʊ")
 # saved at build time is paid back only once per voice while cold-start delay
 # is felt on every deploy, the trade favours building fast.
 BUILDER_OPTIMIZATION_LEVEL = 2
+TRT_FP16 = False
 
 # VITS inference scales: [noise_scale, length_scale, noise_w].
 DEFAULT_NOISE_SCALE = 0.667
@@ -267,7 +272,7 @@ def build_providers(
                     "trt_force_timing_cache": True,
                     "trt_builder_optimization_level": builder_optimization_level,
                     # Deliberately FP32; see the module docstring.
-                    "trt_fp16_enable": False,
+                    "trt_fp16_enable": TRT_FP16,
                     **(profiles or {}),
                 },
             )
@@ -389,22 +394,58 @@ def model_fingerprint(model_path: Path, chunk_size: int = 1 << 20) -> str:
     return digest.hexdigest()[:16]
 
 
+def _gpu_identity() -> str:
+    """Identify CUDA ordinal zero, the default ORT device after visibility filtering."""
+    cuda = ctypes.CDLL("nvcuda.dll" if sys.platform == "win32" else "libcuda.so.1")
+    device = ctypes.c_int()
+    name = ctypes.create_string_buffer(256)
+    major, minor = ctypes.c_int(), ctypes.c_int()
+    if (
+        cuda.cuInit(0)
+        or cuda.cuDeviceGet(ctypes.byref(device), 0)
+        or cuda.cuDeviceGetName(name, len(name), device)
+        or cuda.cuDeviceComputeCapability(
+            ctypes.byref(major), ctypes.byref(minor), device
+        )
+    ):
+        raise RuntimeError("Cannot identify CUDA device zero")
+    return f"{name.value.decode()} (sm{major.value}{minor.value})"
+
+
+def _engine_target() -> dict[str, str]:
+    """Return the hardware and software identity shared by compatible voices."""
+    import onnxruntime as ort
+
+    return {
+        "gpu": _gpu_identity(),
+        "tensorrt": importlib.metadata.version("tensorrt-cu13-libs"),
+        "onnxruntime": ort.__version__,
+    }
+
+
+def _cache_key(fields: Mapping[str, object]) -> str:
+    return hashlib.sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()[:24]
+
+
 def engine_cache_dir(models_dir: Path, model_path: Path) -> Path:
-    """Per-model TensorRT engine cache directory.
+    """Group timing caches by target and engines by voice and build settings.
 
-    This must be keyed on the model's CONTENT, and the reason is a trap worth
-    spelling out. ONNX Runtime names cached engines after a hash of the graph
-    TOPOLOGY, not its weights - re-exporting the same architecture from a newer
-    training checkpoint yields the identical engine filename. With one shared
-    cache directory the stale engine is loaded and the server keeps speaking
-    with the OLD weights, reporting no error: warmup is instant, the provider
-    list still says TensorRT, and nothing in the logs looks wrong.
-
-    Hashing the file puts each export in its own directory, so new weights
-    always trigger a rebuild and rolling back to a previous voice reuses the
-    engines it already had.
+    ORT's graph hash cannot distinguish retrains with identical topology.
+    Include weights and config contents so replacing either one invalidates
+    both the engines and their saved profile map. Old directories remain
+    available if the deployment rolls back.
     """
-    return models_dir / "trt_cache" / model_fingerprint(model_path)
+    target = _cache_key(_engine_target())
+    voice = _cache_key(
+        {
+            "model": model_fingerprint(model_path),
+            "config": model_fingerprint(model_path.with_suffix(".onnx.json")),
+            "profiles": _profile_bounds(),
+            "fp16": TRT_FP16,
+            "optimization": BUILDER_OPTIMIZATION_LEVEL,
+        }
+    )
+    return models_dir / "trt_cache" / target / voice
 
 
 # A graph partitioned into one engine needs no unifying.
@@ -923,10 +964,24 @@ class PiperTTSRunner:
         self.noise_w = float(inference.get("noise_w", DEFAULT_NOISE_W))
         self.length_scale = float(inference.get("length_scale", DEFAULT_LENGTH_SCALE))
 
-        cache_dir = engine_cache_dir(self.models_dir, self.model_path)
-        cache_dir.mkdir(parents=True, exist_ok=True)
+        cache_dir = self.models_dir
+        if use_trt:
+            try:
+                cache_dir = engine_cache_dir(self.models_dir, self.model_path)
+            except (
+                OSError,
+                RuntimeError,
+                importlib.metadata.PackageNotFoundError,
+            ) as exc:
+                # Preserve provider fallback on hosts without NVIDIA libraries.
+                # An unknown target must never share persistent engine plans.
+                _LOGGER.warning(
+                    "Cannot identify TensorRT target (%s), using a private cache", exc
+                )
+                self._private_cache = tempfile.TemporaryDirectory(prefix="glados-trt-")
+                cache_dir = Path(self._private_cache.name) / "engines"
+            cache_dir.mkdir(parents=True, exist_ok=True)
         timing_dir = cache_dir.parent
-        timing_dir.mkdir(parents=True, exist_ok=True)
 
         def open_session(profiles: dict[str, str] | None) -> Any:
             return ort.InferenceSession(

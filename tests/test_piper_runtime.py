@@ -538,9 +538,22 @@ class TestBakedModels:
         assert "scales" not in session.feeds[0]
 
 
+@pytest.fixture
+def cache_target(monkeypatch):
+    target = {
+        "gpu": "RTX 3050 (sm86)",
+        "tensorrt": "10.16.1.11",
+        "onnxruntime": "1.32.0",
+    }
+    monkeypatch.setattr("piper_runtime.runner._engine_target", lambda: target)
+    return target
+
+
+@pytest.mark.usefixtures("cache_target")
 class TestEngineCacheDir:
     def _model(self, tmp_path, name, content):
         path = tmp_path / name
+        path.with_suffix(".onnx.json").write_text("{}", encoding="utf8")
         path.write_bytes(content)
         return path
 
@@ -557,7 +570,38 @@ class TestEngineCacheDir:
 
     def test_lives_under_the_shared_trt_cache_root(self, tmp_path):
         model = self._model(tmp_path, "v.onnx", b"weights")
-        assert engine_cache_dir(tmp_path, model).parent == tmp_path / "trt_cache"
+        assert engine_cache_dir(tmp_path, model).parent.parent == tmp_path / "trt_cache"
+
+    @pytest.mark.parametrize("field", ["gpu", "tensorrt", "onnxruntime"])
+    def test_target_isolates_timings_and_engines(self, tmp_path, cache_target, field):
+        model = self._model(tmp_path, "v.onnx", b"voice")
+        first = engine_cache_dir(tmp_path, model)
+        cache_target[field] += "-changed"
+        assert engine_cache_dir(tmp_path, model).parent != first.parent
+
+    @pytest.mark.parametrize(
+        "field",
+        [
+            "PROFILE_PHONEMES",
+            "PROFILE_FRAMES",
+            "TRT_FP16",
+            "BUILDER_OPTIMIZATION_LEVEL",
+            "config",
+        ],
+    )
+    def test_build_inputs_invalidate_engines(self, tmp_path, monkeypatch, field):
+        model = self._model(tmp_path, "v.onnx", b"voice")
+        first = engine_cache_dir(tmp_path, model)
+        if field == "config":
+            model.with_suffix(".onnx.json").write_text(
+                '{"speaker": 2}', encoding="utf8"
+            )
+        else:
+            new_value = (1, 2, 3) if field.startswith("PROFILE") else True
+            monkeypatch.setattr("piper_runtime.runner." + field, new_value)
+        changed = engine_cache_dir(tmp_path, model)
+        assert changed != first
+        assert changed.parent == first.parent
 
     def test_reverting_reuses_the_earlier_directory(self, tmp_path):
         model = self._model(tmp_path, "v.onnx", b"epoch-33")
@@ -926,6 +970,7 @@ class TestSavedProfiles:
         assert load_saved_profiles(tmp_path) is None
 
 
+@pytest.mark.usefixtures("cache_target")
 class TestLoadWithSavedProfiles:
     """_load skips the probes when a previous start saved its profiles.
 

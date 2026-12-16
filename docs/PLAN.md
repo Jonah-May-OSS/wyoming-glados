@@ -41,9 +41,13 @@ while separating preparation from the serving process.
 
 ## Phase 2 — Separate preparation from serving
 
-- [ ] **T1 — Cache identity.** Validate the voice and config hashes, GPU,
+- [x] **T1 — Cache identity.** Validate the voice and config hashes, GPU,
   TensorRT and ORT versions, shape profiles and precision before reuse. Change
   each in isolation to demonstrate invalidation.
+  Model and config hashes, profile bounds, precision and builder effort now
+  select an engine directory under the GPU, TRT and ORT timing cache. Existing
+  caches rebuild once. All 404 tests passed. Two fresh RTX 3050 processes used
+  p2 and retained both engine timestamps (2.25 and 2.67 s including synthesis).
 - [ ] **T2 — Prepare once.** Move model download, graph inspection, profile
   discovery and engine generation into an idempotent builder. A second run
   must reuse compatible artifacts. Test incomplete and stale caches.
