@@ -1,4 +1,4 @@
 # Development checks for the offline dataset and training tools
 pytest~=9.2.0
 ruff~=0.17.4
-ty==1.4.0
+ty==1.5.0
