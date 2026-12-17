@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Extract only native NVIDIA and ORT libraries from the last verified multi-arch build.
 # No interpreter or package manager from that image runs or ships in either target.
-FROM captnspdr/wyoming-glados:2.3.0-builder@sha256:2866d71de6a678a6e01c9e2a1838b61b1d3824819b3b88659ff76ae54f5bbcc0 AS vendor
+FROM captnspdr/wyoming-glados:3.0.0-builder@sha256:0b8c61732d21d22c4a898a65e7c030a996859a0440714dd91dea3720a122d05d AS vendor
 
 # The revision, dictionary fix and build options used by Piper 1.9.2.
 FROM debian:bookworm-slim AS espeak
