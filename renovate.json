@@ -21,6 +21,14 @@
         "captnspdr/wyoming-glados"
       ],
       "automerge": false
+    },
+    {
+      "description": "Keep the 2.3.0-builder library source. Rust images omit the wheel paths used by COPY.",
+      "matchDatasources": ["docker"],
+      "matchFileNames": ["docker/Dockerfile"],
+      "matchPackageNames": ["captnspdr/wyoming-glados"],
+      "matchUpdateTypes": ["major", "minor", "patch"],
+      "enabled": false
     }
   ]
 }
