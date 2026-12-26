@@ -957,7 +957,7 @@ dependencies = [
 [[package]]
 name = "wyoming-wire"
 version = "0.1.0"
-source = "git+https://github.com/Jonah-May-OSS/wyoming-whisper-trt.git?rev=d656032a38b93ca356c1cfbc8d5975fe28343f6d#d656032a38b93ca356c1cfbc8d5975fe28343f6d"
+source = "git+https://github.com/Jonah-May-OSS/wyoming-whisper-trt.git?rev=0d59fb234a27f476e13a78f1582f84d309e2301d#0d59fb234a27f476e13a78f1582f84d309e2301d"
 dependencies = [
  "serde",
  "serde_json",
