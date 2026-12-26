@@ -16,7 +16,7 @@ sha2 = "0.11"
 tempfile = "3"
 unicode-normalization = "0.1"
 ureq = "3"
-wyoming-wire = { git = "https://github.com/Jonah-May-OSS/wyoming-whisper-trt.git", rev = "d656032a38b93ca356c1cfbc8d5975fe28343f6d" }
+wyoming-wire = { git = "https://github.com/Jonah-May-OSS/wyoming-whisper-trt.git", rev = "0d59fb234a27f476e13a78f1582f84d309e2301d" }
 
 [build-dependencies]
 cc = "1"
