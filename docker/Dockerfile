@@ -22,7 +22,7 @@ RUN curl -fsSL --retry 3 "https://codeload.github.com/espeak-ng/espeak-ng/tar.gz
     && cmake --build /build --parallel 4 \
     && cmake --install /build
 
-FROM rust:1.100-slim-bookworm AS rust
+FROM rust:1.101-slim-bookworm AS rust
 FROM espeak AS toolchain
 COPY --from=rust /usr/local/cargo /usr/local/cargo
 COPY --from=rust /usr/local/rustup /usr/local/rustup
