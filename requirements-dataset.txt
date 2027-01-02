@@ -1,4 +1,4 @@
 # Offline dataset and ONNX export dependencies
-numpy~=2.5.2
+numpy~=2.6.0
 scipy~=1.18.1
 onnx~=1.20
